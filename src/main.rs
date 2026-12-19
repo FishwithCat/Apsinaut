@@ -120,8 +120,12 @@ fn main() -> AppExit {
         eprintln!("--capture-daylight uses its own UTC sequence and natural light");
         return AppExit::error();
     }
-    let use_natural =
-        body.is_star() || daylight || matches!(capture, Some(capture::Capture::System(_)));
+    let use_natural = body.is_star()
+        || daylight
+        || matches!(
+            capture,
+            Some(capture::Capture::System(_) | capture::Capture::Aurora)
+        );
     let studio = studio || (capture.is_some() && !use_natural && utc.is_none());
     let mut app = App::new();
     if capture.is_some() {

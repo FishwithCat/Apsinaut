@@ -409,7 +409,7 @@ a 1280 × 800 target, 42° vertical field of view and waves held at zero.
 Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
 16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
 The four timestamps are fixed for this check. Other terrain captures
-except `--capture-system` default to studio mode. Outside the fixed meteor
+except `--capture-system` and `--capture-aurora` default to studio mode. Outside the fixed meteor
 sequence, pass `--utc` to freeze
 natural lighting at a chosen instant throughout a capture.
 
@@ -705,6 +705,59 @@ glints. The sky fill and star visibility follow solar elevation. In studio
 mode the light follows the camera to keep the selected region illuminated.
 
 The runtime integrates 24 view intervals and 8 solar intervals.
+
+### Earth's auroras
+
+With natural lighting, look toward either pole on the night side. The
+[aurora shader](assets/shaders/aurora.wesl) draws two moving ovals around
+the [2025 IGRF-14 geomagnetic axis](https://www.geomag.bgs.ac.uk/education/poles.html).
+The renderer uses 80.85° N, 72.76° W on the spherical Earth for the north
+pole of the dipole and holds it fixed at all dates. The curtains are
+procedural. Their shape and brightness follow the simulation clock, with
+no live space weather input. **P** freezes them and **L** switches to
+studio lighting, which hides them.
+
+The emission layer spans 100–310 km. Local twists let the curtain double
+back on itself. Bright folds have a narrow yellow-green base and a softer
+upper fringe whose red intensity varies along the arc. The colors follow
+[NASA's guide to aurora colors](https://science.nasa.gov/sun/auroras/).
+The [lighting system](src/lighting.rs) combines a six-hour cycle and a
+90-minute pulse into a synthetic activity level from 0 to 1. Higher
+activity brightens the arcs and moves them toward the equator. These
+cycles are illustrative and do not predict geomagnetic storms.
+
+The [atmosphere shader](assets/shaders/atmosphere.wesl) integrates
+[night airglow](https://science.nasa.gov/earth/earth-observatory/airglow-over-the-indian-ocean-147367/)
+separately from auroras. Warm emission peaks at 87.5 km and green at
+95 km. Grazing rays cross more of both layers, tracing a thin arc even
+in gaps between curtains. Terrain clips the ray, intervening air
+attenuates the light and local daylight hides the emissions. Neither
+effect changes terrain, collisions or flight dynamics.
+
+```sh
+cargo run -- --offline --capture-aurora
+cargo test --test aurora -- --ignored
+```
+
+The capture writes five 1280 × 800 views to `target/aurora` at a 42°
+vertical field of view. All cameras are at 55° W. The default UTC is
+2026-03-23 03:00. Pass `--utc` to repeat the views at another time.
+
+| View | Camera and observations |
+| --- | --- |
+| North and south | Looking down at 61° N and 77° S from 2,400 km, folded arcs cross the dark terrain in both hemispheres. |
+| Limb | At 43° N and 400 km, looking north 19° below horizontal, gaps in the green curtains reveal a fainter airglow arc. |
+| Approach and landed | At 57° N, looking north 11° above horizontal at 2 km and 16° at 1.8 m, the curtains stay above the sea horizon. |
+
+The original limb view showed a nearly continuous band. With the same
+camera and UTC the fraction of columns containing bright green pixels
+fell from 94% to 57% using the [GPU test](tests/aurora.rs) color thresholds.
+Closer sample spacing reduced striping near the tangent. Compare
+2026-03-23 at 02:30 and 03:30 UTC to see the oval expand and the northern
+curtains rise from the horizon. At 15:00 UTC the ground view has no
+visible curtains. The [ISS limb](https://science.nasa.gov/earth/earth-observatory/lights-on-and-over-the-southern-horizon-90507/)
+and [folded arc](https://science.nasa.gov/earth/earth-observatory/aurora-australis-observed-from-the-international-space-station-44348/)
+photos informed shape and layering. Exposure remains artistic.
 
 ## Terrain sources
 

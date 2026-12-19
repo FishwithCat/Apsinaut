@@ -9,7 +9,7 @@ struct Instance {
 struct Sky {
     light: vec4<f32>,
     info: vec4<f32>, // observer slot, light slot, short and long cycle angles
-    ix: vec4<f32>,
+    ix: vec4<f32>, // inertial X column, normalized auroral activity
     iy: vec4<f32>,
     iz: vec4<f32>,
     bodies: array<Instance>,

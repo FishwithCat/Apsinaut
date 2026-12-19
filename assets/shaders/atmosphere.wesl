@@ -1,4 +1,5 @@
-import package::shaders::lighting::eclipse;
+import package::shaders::lighting::{eclipse, natural};
+import package::shaders::aurora::{aurora, AURORA_HEIGHT};
 // Earth-centered positions and path lengths in meters. The input radiances
 // are linear RGB. The atmosphere is spherical and horizontally homogeneous.
 const EARTH_RADIUS = 6371000.0;
@@ -53,6 +54,18 @@ fn sunlight(p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return exp(-extinction(column));
 }
 
+// Night airglow in linear RGB per meter. The warm sodium/OH layer lies
+// below green oxygen. Both profiles reach zero at the scattering boundary.
+fn airglow(p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let r = length(p);
+    let h = r - EARTH_RADIUS;
+    if h < 76000.0 { return vec3(0.0); }
+    let night = 1.0 - smoothstep(-0.32, -0.08, dot(p,sun)/r);
+    let warm = 1.0 - smoothstep(0.0,8500.0,abs(h-87500.0));
+    let green = 1.0 - smoothstep(0.0,5000.0,abs(h-95000.0));
+    return night * (warm*vec3(10.4e-8,7.7e-8,6.2e-8) + green*vec3(4.9e-8,10.0e-8,7.1e-8));
+}
+
 // Single scattering along the visible part of a ray. The phase functions
 // integrate to one over the sphere (Rayleigh and Cornette-Shanks, g = 0.8).
 fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
@@ -60,11 +73,21 @@ fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
     let closest = -dot(eye, ray);
     let tangent = cross(eye, ray);
     let disc = TOP * TOP - dot(tangent, tangent);
-    if disc <= 0.0 { return background; }
-    let half_path = sqrt(disc);
+    let half_path = sqrt(max(0.0, disc));
     let entry = max(0.0, closest - half_path);
     let exit = min(limit, closest + half_path);
-    if exit <= entry { return background; }
+    // The auroral shell sits above the scattering layer. Only its far
+    // segment shines through the air. Clip both segments to the visible ray.
+    var foreground = vec3(0.0);
+    var behind = background;
+    let outer = EARTH_RADIUS + AURORA_HEIGHT;
+    let outer_disc = outer * outer - dot(tangent, tangent);
+    if natural() && outer_disc > 0.0 {
+        let span = sqrt(outer_disc);
+        foreground = aurora(eye,ray,sun,max(0.0,closest-span),min(limit,entry),EARTH_RADIUS);
+        behind += aurora(eye,ray,sun,max(0.0,exit),min(limit,closest+span),EARTH_RADIUS);
+    }
+    if exit <= entry { return foreground + behind; }
 
     let mu = clamp(dot(ray, sun), -1.0, 1.0);
     let rayleigh = 0.0596831 * (1.0 + mu * mu);
@@ -83,10 +106,13 @@ fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
         let step_t = exp(-sigma * (end - start));
         let source = BETA_R * (rho.x * rayleigh) + BETA_M * (rho.y * mie);
         scattered += transmittance * sunlight(p, sun) * source * (1.0 - step_t) / max(sigma,vec3(1e-12));
+        if natural() {
+            foreground += transmittance * airglow(p,sun) * (end-start);
+        }
         transmittance *= step_t;
         start = end;
     }
     // Relative solar irradiance in the scene's exposure.
     let midpoint = eye + ray * (0.5 * (entry + exit));
-    return transmittance * background + 9.0 * scattered * eclipse(midpoint / EARTH_RADIUS);
+    return foreground + transmittance * behind + 9.0 * scattered * eclipse(midpoint / EARTH_RADIUS);
 }

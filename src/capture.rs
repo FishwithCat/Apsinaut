@@ -21,6 +21,7 @@ use bevy::{
 #[derive(Clone, Copy, Resource)]
 pub enum Capture {
     System(Body),
+    Aurora,
     Daylight,
     Meteor,
     Ascent,
@@ -38,6 +39,7 @@ impl Capture {
         match arg {
             "--capture-meteor" => Some(Self::Meteor),
             "--capture-system" => Some(Self::System(*body)),
+            "--capture-aurora" => Some(Self::Aurora),
             "--capture-daylight" => Some(Self::Daylight),
             "--capture-ascent" => Some(Self::Ascent),
             "--capture-ascent-video" => Some(Self::AscentVideo),
@@ -62,6 +64,7 @@ impl Sequence {
     fn shot_count(&self) -> usize {
         match self.mode {
             Capture::System(_) => crate::body::BODIES.len(),
+            Capture::Aurora => AURORA.len(),
             Capture::Meteor => self.meteor.len(),
             Capture::Daylight => TIMES.len() * VIEWS.len(),
             Capture::Landing(_) => LANDING.len(),
@@ -79,6 +82,13 @@ impl Sequence {
         let index = self.index;
         match self.mode {
             Capture::System(body) => *orbit = Orbit::home(&body),
+            Capture::Aurora => {
+                let (_, lon, lat, height, tilt) = AURORA[index];
+                *orbit = Orbit::from_degrees(lon, lat, height);
+                let up = orbit.subpoint_m(&EARTH).normalize().as_vec3();
+                let nadir = Transform::IDENTITY.looking_to(-up, Vec3::Y);
+                orbit.orientation = Some(nadir.rotation * Quat::from_rotation_x(tilt.to_radians()));
+            }
             Capture::Meteor => {} // The meteor plugin tracks the recorded position.
             Capture::Daylight => {
                 let view = index / TIMES.len();
@@ -173,6 +183,15 @@ fn frame_body(
     }
 }
 
+// Longitude east, latitude north, height (m), tilt north from nadir (degrees).
+const AURORA: [(&str, f64, f64, f64, f32); 5] = [
+    ("north", -55., 61., 2_400_000., 0.),
+    ("south", -55., -77., 2_400_000., 0.),
+    ("limb", -55., 43., 400_000., 71.),
+    ("approach", -55., 57., 2_000., 101.),
+    ("landed", -55., 57., EYE_M, 106.),
+];
+
 // Hold the camera and waves still while sampling the same four instants.
 const TIMES: [(&str, &str); 4] = [
     ("dawn", "2026-03-19T22:47:00Z"),
@@ -194,7 +213,11 @@ fn set_daylight(sequence: Res<Sequence>, mut clock: ResMut<SimulationClock>) {
 fn render_time(sequence: Res<Sequence>, mut time: ResMut<Time>) {
     let seconds = match sequence.mode {
         Capture::Ascent => SHOTS[sequence.index.min(SHOTS.len() - 1)].2,
-        Capture::System(_) | Capture::Daylight | Capture::Globe(_) | Capture::Landing(_) => 0.,
+        Capture::System(_)
+        | Capture::Aurora
+        | Capture::Daylight
+        | Capture::Globe(_)
+        | Capture::Landing(_) => 0.,
         _ => sequence.index as f64 / FPS as f64,
     };
     *time = Time::default();
@@ -253,6 +276,7 @@ fn prepare(
 ) {
     let (directory, video) = match sequence.mode {
         Capture::System(_) => ("system", None),
+        Capture::Aurora => ("aurora", None),
         Capture::Daylight => ("daylight", None),
         Capture::Meteor => ("meteor", None),
         Capture::Landing(_) => ("landing", None),
@@ -353,6 +377,7 @@ fn saved(
                 );
                 format!("{}.png", frame.name)
             }
+            Capture::Aurora => format!("{}.png", AURORA[index].0),
             Capture::Daylight => format!(
                 "{}-{}.png",
                 VIEWS[index / TIMES.len()],

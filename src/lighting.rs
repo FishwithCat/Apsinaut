@@ -40,6 +40,9 @@ fn geometry(body: &Body, sky: &SkyState, eye_m: DVec3) -> Vec<[f32; 4]> {
     let axis = |v: DVec3| v.as_vec3().extend(0.).to_array();
     let basis = sky.fixed_to_inertial;
     let phase = |period: f64| (TAU * sky.seconds.rem_euclid(period) / period) as f32;
+    // Synthetic auroral activity in [0, 1]. A 90-minute pulse rides on
+    // a six-hour cycle so hour jumps do not repeat the same oval.
+    let activity = 0.5 - 0.32 * phase(21_600.).sin() + 0.18 * phase(5400.).sin();
     let mut data = Vec::with_capacity(5 + 5 * BODIES.len());
     data.extend([
         sky.light_m()
@@ -53,7 +56,7 @@ fn geometry(body: &Body, sky: &SkyState, eye_m: DVec3) -> Vec<[f32; 4]> {
             phase(120.),
             phase(3600.),
         ],
-        axis(basis.x_axis),
+        basis.x_axis.as_vec3().extend(activity).to_array(),
         axis(basis.y_axis),
         axis(basis.z_axis),
     ]);
