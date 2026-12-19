@@ -1,5 +1,6 @@
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    math::DVec3,
     prelude::*,
     reflect::TypePath,
     render::render_resource::AsBindGroup,
@@ -49,6 +50,9 @@ pub struct Orbit {
 }
 
 impl Orbit {
+    const DEFAULT_TILT: f32 = 82_f32.to_radians();
+    pub const MAX_TILT: f32 = 150_f32.to_radians();
+
     pub fn home(body: &Body) -> Self {
         let [lon, lat, altitude] = body.home;
         Self::from_degrees(lon, lat, altitude)
@@ -60,16 +64,43 @@ impl Orbit {
             lat: lat.to_radians(),
             altitude_m,
             heading: 46_f32.to_radians(),
-            tilt: 82_f32.to_radians(),
+            tilt: Self::DEFAULT_TILT,
             orientation: None,
         }
     }
-    pub(crate) fn eye_m(&self, body: &Body) -> bevy::math::DVec3 {
+    pub(crate) fn eye_m(&self, body: &Body) -> DVec3 {
         body.position_m(self.lon, self.lat, self.altitude_m)
     }
 
-    pub fn subpoint_m(&self, body: &Body) -> bevy::math::DVec3 {
+    pub fn subpoint_m(&self, body: &Body) -> DVec3 {
         body.position_m(self.lon, self.lat, 0.)
+    }
+
+    /// Elevation angles above the local horizontal, sampled along the
+    /// actual bearing. Pitch input remains relative to this horizon. A
+    /// prescribed camera or an orbital view always keeps its exact pose.
+    pub fn slope_rotation(&self, body: &Body, height_m: impl Fn(DVec3, f64) -> f64) -> Quat {
+        let mut camera = self.transform(body);
+        if self.orientation.is_some() || self.altitude_m >= 1000. {
+            return camera.rotation;
+        }
+        let center = self.subpoint_m(body);
+        let up = center.normalize();
+        let forward = up.cross(camera.right().as_dvec3()).normalize();
+        let eye_h = height_m(center, 0.) + self.altitude_m;
+        let mut grade = 0_f64;
+        for distance in [8., 16., 32., 64., 128., 256., 512., 1024.] {
+            let point = (center + distance * forward).normalize() * body.radius_m;
+            let rise = height_m(point, distance) - eye_h;
+            grade = grade.max(rise / distance);
+        }
+        let blend = 1. - crate::terrain::smooth(100., 1000., self.altitude_m);
+        // Keep both manual pitch limits reachable, even facing a cliff.
+        let manual = (self.tilt / Self::DEFAULT_TILT)
+            .min((Self::MAX_TILT - self.tilt) / (Self::MAX_TILT - Self::DEFAULT_TILT));
+        let lift = ((grade.atan() * blend) as f32).min(Self::MAX_TILT - Self::DEFAULT_TILT);
+        camera.rotate_local_x(lift * manual);
+        camera.rotation
     }
 
     fn transform(&self, body: &Body) -> Transform {
@@ -166,6 +197,26 @@ pub fn navigate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slope_following_keeps_manual_limits_and_prescribed_poses() {
+        let body = crate::moon::BODY;
+        let mut orbit = Orbit::from_degrees(-20.08, 9.62, 1.8);
+        let uphill = |_: DVec3, distance: f64| distance * 0.6;
+        let base = orbit.transform(&body).rotation;
+        assert_eq!(orbit.slope_rotation(&body, |_, _| 0.), base);
+        let up = orbit.subpoint_m(&body).normalize().as_vec3();
+        assert!((orbit.slope_rotation(&body, uphill) * Vec3::NEG_Z).dot(up) > 0.);
+        for tilt in [0., Orbit::MAX_TILT] {
+            orbit.tilt = tilt;
+            assert_eq!(
+                orbit.slope_rotation(&body, uphill),
+                orbit.transform(&body).rotation
+            );
+        }
+        orbit.orientation = Some(base);
+        assert_eq!(orbit.slope_rotation(&body, |_, _| unreachable!()), base);
+    }
 
     #[test]
     fn drag_zoom_and_reset_without_a_renderer() {

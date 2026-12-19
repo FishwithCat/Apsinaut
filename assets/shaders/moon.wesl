@@ -34,6 +34,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let light = vec3(0.83, 0.87, 1.0) * fill + vec3(1.15, 1.13, 1.1) * direct;
     var pigment = in.color.rgb;
     let range_m = length(meters);
+    // Fade coarse orbital face colors toward a common dust palette as a
+    // single albedo sample grows to fill the viewport.
+    let local = 1.0 - smoothstep(2000.0, 20000.0, range_m);
+    pigment = mix(pigment, vec3(0.30, 0.286, 0.27), 0.68 * local);
     if range_m < 3000.0 {
         let p = meters + grain.xyz;
         let broad = variation(p / 8.0, up) * (1.0 - smoothstep(700.0, 3000.0, range_m));

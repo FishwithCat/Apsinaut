@@ -108,7 +108,7 @@ fn drive(
     if yaw != 0 || pitch != 0 {
         let step = time.delta_secs() * 70_f32.to_radians();
         orbit.heading += yaw as f32 * step;
-        orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., 150_f32.to_radians());
+        orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., Orbit::MAX_TILT);
         *approach = Approach::Idle;
         return;
     }

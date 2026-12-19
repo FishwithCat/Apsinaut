@@ -42,6 +42,18 @@ fn lunar_hemispheres_and_landing() {
 
     capture(&["--capture-landing", "-20.08", "9.62"]);
     let orbit = read("landing/orbit");
+    let low = read("landing/low");
+    // At 2 km altitude, the surveyed slopes have about 26 levels of
+    // luma deviation vs 8 with the global elevation grid alone. Leave
+    // room for GPU differences while detecting a missing regional layer.
+    let n = f64::from(low.width() * low.height());
+    let average = low.pixels().map(|p| f64::from(p[0])).sum::<f64>() / n;
+    let variance = low
+        .pixels()
+        .map(|p| (f64::from(p[0]) - average).powi(2))
+        .sum::<f64>()
+        / n;
+    assert!(variance.sqrt() > 15.);
     let landed = read("landing/landed");
     // The nadir shot fills the frame. At touchdown, space above the rim
     // averages under 20 and illuminated terrain above 100 on a 0–255 scale.

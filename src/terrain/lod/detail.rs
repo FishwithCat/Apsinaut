@@ -4,9 +4,6 @@ use super::{DVec3, Site, Terrain};
 use crate::terrain::{MAX_ZOOM_M, OVERVIEW_M, smooth};
 use std::collections::HashMap;
 
-// Below this height projected spacing never exceeds the 46 m floor.
-pub(super) const MIN_ZOOM_M: f64 = 46. / 0.034;
-
 pub(super) type Triangle = (usize, [usize; 3]);
 
 #[derive(Copy, Clone, Default)]
@@ -23,10 +20,6 @@ pub(super) struct Detail<'a, T> {
 }
 
 impl<T: Terrain> Detail<'_, T> {
-    fn distance(&self, p: DVec3) -> f64 {
-        self.center.distance(p.normalize() * self.radius_m)
-    }
-
     /// The outer support includes chords that cross the disk without any
     /// vertex inside it. Split long edges first to bound triangle aspect.
     fn split(&self, a: DVec3, b: DVec3) -> Option<(f64, f64)> {
@@ -43,11 +36,8 @@ impl<T: Terrain> Detail<'_, T> {
             return None;
         }
         let length = edge.length();
-        let distance = self.distance(a + edge * 0.5);
-        let projected = (0.034 * self.zoom).min(3200. + 0.008 * self.zoom);
-        let spacing = 46_f64
-            .max((0.08 * distance).min(4800. + 0.055 * distance))
-            .max(projected);
+        let mid = (a + edge * 0.5).normalize() * self.radius_m;
+        let spacing = T::REFINEMENT.spacing_m(self.zoom, self.center.distance(mid));
         if length <= spacing {
             return None;
         }
@@ -116,7 +106,10 @@ impl<T: Terrain> Detail<'_, T> {
             }
             let radial = site.point.normalize();
             let p = radial * self.radius_m;
-            let (height, weight) = self.field.elevation(p, self.center.distance(p));
+            let distance = self.center.distance(p);
+            let (height, weight) =
+                self.field
+                    .elevation(p, distance, T::REFINEMENT.spacing_m(self.zoom, distance));
             let mix = weight * strength;
             let mut position = site.point.lerp(radial * (self.radius_m + height), mix);
             let mut h = site.height + (height as f32 - site.height) * mix as f32;

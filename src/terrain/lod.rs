@@ -447,7 +447,13 @@ mod tests {
         use crate::moon::{BODY as MOON, Lola};
         let planet = Planet::load::<Lola>(MOON);
         let field = Lola::default();
-        for (lon, lat) in [(180., 0.), (0., 90.), (0., -90.), (-20.08, 9.62)] {
+        for (lon, lat) in [
+            (180., 0.),
+            (0., 90.),
+            (0., -90.),
+            (-20.08, 9.62),
+            (-22.125, 9.625),
+        ] {
             check_edges(&planet, &field, lon, lat);
             let center = MOON.position_m(lon.to_radians(), lat.to_radians(), 0.);
             let height = crate::landing::EYE_M;
@@ -458,9 +464,46 @@ mod tests {
                 (clearance - height).abs() < 0.002,
                 "{lon} {lat} {clearance}"
             );
-            // The 46 m refinement floor can span a steep local slope.
+            // The triangle can span up to one edge of a 1:1 local slope.
             let ground = actual.length() - MOON.radius_m - height;
-            assert!((ground - field.elevation(center, 0.).0).abs() < 46.);
+            assert!(
+                (ground - field.elevation(center, 0., Lola::REFINEMENT.min_edge_m).0).abs()
+                    < Lola::REFINEMENT.min_edge_m
+            );
+        }
+    }
+
+    #[test]
+    fn lunar_touchdown_tracks_submeter_facets_across_a_rebase() {
+        use crate::moon::{BODY as MOON, Lola};
+        let planet = Planet::load::<Lola>(MOON);
+        let field = Lola::default();
+        let mut cache = PatchCache::default();
+        let mut meshes = std::collections::HashMap::new();
+        let lat = 9.62_f64.to_radians();
+        let point = |east_m: f64| {
+            let lon = -20.08_f64.to_radians() + east_m / (MOON.radius_m * lat.cos());
+            MOON.position_m(lon, lat, 0.)
+        };
+        let height = crate::landing::EYE_M;
+        // The first 2 m of travel reuse the mesh. Beyond 3 m all patches
+        // move together to keep the eye within the 12 m fine-detail disk.
+        for (east, anchor) in [(0., 0.), (2., 0.), (3.5, 3.5), (5., 3.5)] {
+            let frame = cache.update(&planet, view_at(point(east), height), &field);
+            assert_eq!(cache.origin, point(anchor));
+            for (id, mesh) in frame.changes {
+                if let Some(m) = mesh {
+                    meshes.insert(id, m);
+                } else {
+                    meshes.remove(&id);
+                }
+            }
+            let mesh = relative_mesh(
+                meshes.values(),
+                MOON.render_position(cache.origin - frame.eye),
+            );
+            // 2 mm allows for f32 offsets on the 3.4 km deep crater slope.
+            assert!((rendered_clearance(&mesh, frame.eye, MOON.radius_m) - height).abs() < 0.002);
         }
     }
 

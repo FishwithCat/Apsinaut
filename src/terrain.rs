@@ -1,11 +1,13 @@
 //! Shared progressive globe renderer. All physical coordinates are in meters.
 mod lod;
+mod tile;
 use crate::{
     body::{Body, RenderSurface, SurfaceState},
     lighting::Lighting,
     view::Orbit,
 };
 use bevy::{camera::visibility::NoFrustumCulling, math::DVec3, prelude::*};
+pub use tile::HeightTile;
 
 pub const OVERVIEW_M: f64 = 600_000.;
 pub const MAX_ZOOM_M: f64 = 650_000.;
@@ -14,15 +16,47 @@ pub fn smooth(a: f64, b: f64, value: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
+/// Edge lengths in meters, with dimensionless growth rates. Use the same
+/// footprint for edge splitting, DEM filtering and the near-surface cache.
+#[derive(Clone, Copy)]
+pub struct Refinement {
+    pub min_edge_m: f64,
+    pub per_altitude: f64,
+    pub per_distance: f64,
+}
+
+impl Refinement {
+    pub fn spacing_m(self, zoom: f64, distance: f64) -> f64 {
+        let projected = (self.per_altitude * zoom).min(3200. + 0.008 * zoom);
+        self.min_edge_m
+            .max((self.per_distance * distance).min(4800. + 0.055 * distance))
+            .max(projected)
+    }
+
+    fn anchor_radius_m(self) -> f64 {
+        // Retain a margin inside the finest disk as the camera moves.
+        (self.min_edge_m * 0.25 / self.per_distance).min(128.)
+    }
+}
+
 /// Body-specific data and shading. Offline fields need no background work.
 /// A revision of None disables refinement. Changes invalidate resident detail.
 pub trait Terrain: Resource<Mutability = bevy::ecs::component::Mutable> + FromWorld {
     type Material: Material<Data = ()>;
     const GLOBE: &'static [u8];
+    const REFINEMENT: Refinement = Refinement {
+        min_edge_m: 46.,
+        per_altitude: 0.034,
+        per_distance: 0.08,
+    };
+    /// Raise the free camera's reference pitch on steep approaches.
+    const FOLLOW_SLOPE: bool = false;
     fn prepare(&mut self, center: DVec3, zoom: f64, delta: f64, state: &mut SurfaceState);
     fn revision(&self) -> Option<u64>;
     /// Return signed elevation and blend weight at a reference-sphere position.
-    fn elevation(&self, point: DVec3, distance: f64) -> (f64, f64);
+    /// Distance is from the selection center, in meters. Filter any local
+    /// layers to the target spacing so distant triangles cannot alias them.
+    fn elevation(&self, point: DVec3, distance: f64, spacing_m: f64) -> (f64, f64);
     fn lift_m(_height: f64) -> f64 {
         0.
     }
@@ -91,21 +125,33 @@ fn select_detail<T: Terrain>(
         .unwrap_or(UVec2::new(1280, 800));
     let half_height = 0.5 * f64::from(viewport.y.max(1));
     let focal_px = half_height / (0.5 * f64::from(lens.fov)).tan();
-    let view = lod::View {
-        center: orbit.subpoint_m(body),
-        zoom: orbit.altitude_m,
-        focal_px,
-        forward: transform.forward().as_dvec3(),
-        half_angle: (half_height.hypot(0.5 * f64::from(viewport.x)) / focal_px).atan(),
-    };
-
+    let center = orbit.subpoint_m(body);
+    let zoom = orbit.altitude_m;
     field.prepare(
-        view.center,
-        view.zoom,
+        center,
+        zoom,
         scene.time.delta_secs_f64(),
         &mut scene.surface,
     );
-    let key = (view, field.revision());
+    let revision = field.revision();
+    if T::FOLLOW_SLOPE
+        && (orbit.is_changed() || state.previous.is_none_or(|(_, old)| old != revision))
+    {
+        transform.rotation = orbit.slope_rotation(body, |point, distance| {
+            field
+                .elevation(point, distance, T::REFINEMENT.spacing_m(zoom, distance))
+                .0
+        });
+    }
+    let view = lod::View {
+        center,
+        zoom,
+        forward: transform.forward().as_dvec3(),
+        focal_px,
+        half_angle: (half_height.hypot(0.5 * f64::from(viewport.x)) / focal_px).atan(),
+    };
+    let key = (view, revision);
+
     if state.previous == Some(key) {
         if orbit.is_changed() {
             let eye = orbit.eye_m(body);

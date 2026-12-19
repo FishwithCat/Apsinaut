@@ -27,9 +27,22 @@ The Moon opens at 0° E, 5° N, 3,700 km above the reference sphere on
 2026-03-06 at 12:00 UTC. The [lunar renderer](src/moon.rs) uses signed
 LOLA elevations and LROC colors from the [NASA CGI Moon Kit](https://science.nasa.gov/svs/cgi-moon-kit/).
 See the [credits, data limitations and rebuild instructions](assets/moon/NOTICE.md).
-Local elevations are spaced about 3.8 km apart at the equator. Mesh
-refinement interpolates the measurements. Landing demonstrates contact
-with the rendered surface and cannot establish the safety of a real site.
+
+![Touchdown on a slope in Copernicus with a generated crater in the foreground](docs/moon-landing.png)
+
+The global elevation grid has about 3.8 km between posts at the equator.
+Around Copernicus, a 4° × 4° [SLDEM2015 tile](https://pgda.gsfc.nasa.gov/products/54)
+provides elevations about 59 m apart. The mesh targets 0.6 m edges near
+the observer at touchdown. The extra small craters and undulations are
+procedural. The window title identifies the layers at the subpoint.
+Ground contact uses the displaced triangles. This demonstration cannot
+establish the safety of a real landing site.
+
+On steep lunar approaches below 1 km the camera gradually pitches up
+to keep the skyline in view. It samples the slope 8–1,024 m ahead along
+the viewing direction. The arrow keys still control heading and pitch.
+For a gentler landing on the crater floor, try
+`cargo run -- --body moon --land -20.6 9.35`.
 
 The lunar Sun moves west at a constant rate with a
 [29.53-day mean solar day](https://science.nasa.gov/eclipses/glossary/)
@@ -47,8 +60,8 @@ cargo test lunar_lod
 cargo test --test moon -- --ignored
 ```
 
-The GPU test compares near-side and far-side brightness and checks the
-transition from a downward view to the airless horizon at touchdown.
+The GPU test compares near-side and far-side brightness, checks slope
+contrast at 2 km and verifies the airless horizon at touchdown.
 The stills use studio light, 1280 × 800 pixels and a 42° vertical field of
 view. Pass `--utc 2026-03-06T12:00:00Z` to reproduce the startup lighting.
 Lunar captures go under `target/moon`. Earth keeps its existing paths.
@@ -59,8 +72,9 @@ the Earth scene.
 | --- | --- |
 | `globe/near` and `globe/far` at 3,700 km | The near side shows darker maria. The far side has brighter, heavily cratered terrain. |
 | Both poles and the 180° seam at 400 km | No visible openings. The mesh test checks bit-identical shared edges across refinement and batch changes. |
-| Copernicus at 20.08° W, 9.62° N | The 400 km view shows the rim. The 40, 10 and 2 km approach resolves broad slopes. The underlying raster limits detail below 500 m. |
-| Same site at 30 m and 1.8 m | Stars remain visible above the rim. The eye follows the signed mesh below the reference sphere. The CPU test independently checks the final GPU vertices to within 2 mm. |
+| Copernicus at 20.08° W, 9.62° N | The 400 km view shows the rim. At 40, 10 and 2 km, regional slopes resolve. At 500 m the uphill face fills the frame. |
+| Same site at 30 m and 1.8 m, bearing 46° | A fixed 82° tilt from nadir hid the sky behind the slope. Slope following restores the skyline. A small generated crater appears on the right. CPU tests check clearance against GPU vertices to within 2 mm during lateral motion. |
+| Floor at 20.6° W, 9.35° N and west tile edge at 22.125° W, 9.625° N | The same descent shows low hills on the floor and generated craters at the edge. No visible cracks at the transition. |
 
 ### Adding a body
 
@@ -76,7 +90,13 @@ For a solid body implement [Terrain](src/terrain.rs) and install it with
 a revision for cache invalidation and a Bevy material. The shared code
 handles LOD, floating origins, culling, mesh uploads and ground contact.
 [Earth](src/earth.rs) adds streamed elevation, water and atmospheric
-scattering. The Moon uses a resident grid and an airless material.
+scattering. The Moon uses resident grids and an airless material.
+Set `Terrain::REFINEMENT` to control minimum edge length and how spacing
+grows with altitude and distance from the subpoint. Use the spacing in
+`elevation` to filter local relief. A [HeightTile](src/terrain/tile.rs)
+provides a regional DEM and its blend weight over the base terrain.
+Opt into `FOLLOW_SLOPE` for uphill camera adjustment.
+
 A custom renderer such as an emissive star can install its own systems
 in `RenderSurface` and publish `SurfaceState` without loading a terrain mesh.
 Scenes currently have one active body and no relative orbital motion.
@@ -503,17 +523,19 @@ when the observer looks away from the ground.
 
 Every visible patch retains its mesh while its surviving triangles,
 positions, morphs, active detail parameters and DEM revision are unchanged.
-Below the 46 m spacing floor (about 1,353 m AGL), streaming terrain
+Below Earth's 46 m spacing floor (about 1,353 m AGL), streaming terrain
 uses a shared selection point for up to 128 m of lateral travel. The
 observer stays within the 575 m disk of finest spacing. The ground ray
 tracks the actual subpoint against the cached, displaced triangles.
+On the Moon the corresponding limits are 25 m AGL, 3 m of lateral
+travel and a 12 m radius of finest spacing.
 The CPU still selects global collapses on a moving frame. Only changed
 patches undergo vertex expansion and upload. All patches share an
-Earth-fixed render origin. The CPU subtracts that origin from vertices in
+origin fixed to the active body. The CPU subtracts that origin from vertices in
 f64 and computes its offset from the observer in f64 before narrowing to
 Bevy's f32 uniforms. A vertical zoom can move the eye without re-uploading
 unchanged terrain. A lateral rebase updates all visible patches together.
-One render unit is one Earth radius. Simulation coordinates stay unchanged.
+One render unit is one body radius. Simulation coordinates stay unchanged.
 
 `globe.bin` is little-endian. The `LOD2` header contains two u32 counts
 (vertices and operations) and two f32 values (minimum focal length and

@@ -1,11 +1,12 @@
 //! Offline lunar relief and albedo from LRO. See assets/moon/NOTICE.md.
+mod regolith;
 use crate::{
     body::{Body, SurfaceState},
     lighting::Lighting,
     terrain::{self, Terrain, smooth},
 };
 use bevy::{
-    math::DVec3,
+    math::{DVec2, DVec3},
     prelude::*,
     reflect::TypePath,
     render::{render_resource::AsBindGroup, storage::ShaderBuffer},
@@ -48,6 +49,7 @@ const HEIGHT: usize = WIDTH / 2;
 pub(crate) struct Lola {
     cells: Vec<i16>,
     poles: [f64; 2],
+    copernicus: terrain::HeightTile,
 }
 
 impl Default for Lola {
@@ -72,14 +74,31 @@ impl Default for Lola {
                 * 4.
                 / WIDTH as f64
         });
-        Self { cells, poles }
+        let copernicus = terrain::HeightTile::decode(
+            include_bytes!("../assets/moon/copernicus.zlib"),
+            DVec2::new(-20.125, 9.625),
+            4.,
+            2048,
+            BODY.radius_m,
+            0.5,
+        );
+        Self {
+            cells,
+            poles,
+            copernicus,
+        }
     }
 }
 
 impl Lola {
-    fn height_m(&self, point: DVec3) -> f64 {
+    fn coords_deg(point: DVec3) -> DVec2 {
         let lon = point.x.atan2(point.z).to_degrees();
         let lat = point.y.atan2(point.x.hypot(point.z)).to_degrees();
+        DVec2::new(lon, lat)
+    }
+
+    fn height_m(&self, coords_deg: DVec2) -> f64 {
+        let [lon, lat] = coords_deg.to_array();
         let x = (lon + 180.) * 8. - 0.5;
         let y = (90. - lat) * 8. - 0.5;
         let col = (x.floor() as isize).rem_euclid(WIDTH as isize) as usize;
@@ -102,20 +121,35 @@ impl Lola {
 
 impl Terrain for Lola {
     type Material = Regolith;
+    const REFINEMENT: terrain::Refinement = terrain::Refinement {
+        min_edge_m: 0.6,
+        per_altitude: 0.024,
+        per_distance: 0.05,
+    };
+    const FOLLOW_SLOPE: bool = true;
     const GLOBE: &'static [u8] = include_bytes!("../assets/moon/globe.bin");
 
-    fn prepare(&mut self, _: DVec3, _: f64, _: f64, state: &mut SurfaceState) {
-        state.status = "LRO · LOLA";
+    fn prepare(&mut self, center: DVec3, zoom: f64, _: f64, state: &mut SurfaceState) {
+        let spacing = Self::REFINEMENT.spacing_m(zoom, 0.);
+        let (_, weight) = self.copernicus.sample(Self::coords_deg(center), spacing);
+        state.status = match (weight > 0., regolith::active(spacing, weight)) {
+            (true, true) => "SLDEM2015 + procedural relief",
+            (true, false) => "SLDEM2015",
+            (false, true) => "LOLA + procedural relief",
+            (false, false) => "LRO · LOLA",
+        };
     }
     fn revision(&self) -> Option<u64> {
         Some(0)
     }
-    fn elevation(&self, point: DVec3, distance: f64) -> (f64, f64) {
+    fn elevation(&self, point: DVec3, distance: f64, spacing_m: f64) -> (f64, f64) {
+        let coords = Self::coords_deg(point);
+        let base = self.height_m(coords);
+        let (local, weight) = self.copernicus.sample(coords, spacing_m);
+        let surveyed = base + (local - base) * weight;
+        let height = surveyed + regolith::relief_m(point, spacing_m, weight);
         let limit = terrain::OVERVIEW_M;
-        (
-            self.height_m(point),
-            1. - smooth(0.5 * limit, limit, distance),
-        )
+        (height, 1. - smooth(0.5 * limit, limit, distance))
     }
     fn material(light: &Lighting, offset: Vec3, eye_m: DVec3) -> Regolith {
         Regolith {
@@ -154,6 +188,51 @@ mod tests {
     use crate::celestial::SimulationClock;
 
     #[test]
+    fn copernicus_preserves_posts_and_blends_at_edges_and_between_levels() {
+        let dem = Lola::default();
+        let tile = &dem.copernicus;
+        let center = DVec2::new(-20.125, 9.625);
+        // Exact mean of the four native half-meter posts at the crop center.
+        assert_eq!(tile.sample(center, 1.), (-3516.375, 1.));
+        assert_eq!(tile.sample(center + DVec2::X * 360., 1.), (-3516.375, 1.));
+        assert_eq!(tile.sample(center - DVec2::X * 2., 1.).1, 0.);
+        assert_eq!(tile.sample(center + DVec2::Y * 1.875, 1.).1, 0.5);
+        assert_eq!(tile.sample(center, 4000.).1, 0.);
+
+        let site = DVec2::new(-20.08, 9.62);
+        // Native NW, NE, SW, SE posts in meters. Allow 1 µm for converting
+        // the decimal coordinates to fractional columns and rows.
+        let expected = 0.94 * (-3401. + 39. * 0.54) + 0.06 * (-3418. + 38.5 * 0.54);
+        assert!((tile.sample(site, 40.).0 - expected).abs() < 1e-6);
+        let step = BODY.radius_m * (2_f64 / 512.).to_radians();
+        // A 2 µm change of footprint should be invisible even on this
+        // steep slope. A 1 mm jump would indicate a discrete level swap.
+        assert!(
+            (tile.sample(site, step - 1e-6).0 - tile.sample(site, step + 1e-6).0).abs() < 0.001
+        );
+    }
+
+    #[test]
+    fn local_relief_is_repeatable_and_filtered_by_mesh_spacing() {
+        let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..100 {
+            let p = BODY.position_m(
+                -20.08_f64.to_radians(),
+                9.62_f64.to_radians() + f64::from(i) / BODY.radius_m,
+                0.,
+            );
+            let h = regolith::relief_m(p, 0.6, 1.);
+            assert_eq!(h, regolith::relief_m(p, 0.6, 1.));
+            assert_eq!(regolith::relief_m(p, 17., 1.), 0.);
+            assert_eq!(regolith::relief_m(p, 700., 0.), 0.);
+            range = (range.0.min(h), range.1.max(h));
+        }
+        // Decimeter-scale variation over 100 m should survive inside the
+        // survey even with all wavelengths larger than 32 m suppressed.
+        assert!(range.1 - range.0 > 0.2);
+    }
+
+    #[test]
     fn mean_solar_day_uses_the_lunar_frame() {
         let epoch = SimulationClock::at("2026-03-03T11:38:00Z", true).unwrap();
         assert_eq!(epoch.seconds(), FULL_MOON_S);
@@ -171,7 +250,11 @@ mod tests {
     fn signed_relief_preserves_crater_floor_and_wraps() {
         let dem = Lola::default();
         let height = |lon: f64, lat: f64| {
-            dem.height_m(BODY.position_m(lon.to_radians(), lat.to_radians(), 0.))
+            dem.height_m(Lola::coords_deg(BODY.position_m(
+                lon.to_radians(),
+                lat.to_radians(),
+                0.,
+            )))
         };
         // A broad 2 km minimum contrast leaves room for binning of the
         // Copernicus north rim and the central peaks at 8 samples/degree.

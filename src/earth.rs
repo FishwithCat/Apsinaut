@@ -98,7 +98,7 @@ impl Terrain for dem::Stream {
     fn revision(&self) -> Option<u64> {
         self.enabled().then_some(self.revision)
     }
-    fn elevation(&self, point: DVec3, distance: f64) -> (f64, f64) {
+    fn elevation(&self, point: DVec3, distance: f64, _: f64) -> (f64, f64) {
         self.terrain(point, distance)
     }
     fn lift_m(height: f64) -> f64 {

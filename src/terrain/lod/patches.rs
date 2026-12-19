@@ -5,8 +5,6 @@ use crate::terrain::{MAX_ZOOM_M, OVERVIEW_M};
 use bevy::{math::DVec3, prelude::*};
 use std::collections::BTreeMap;
 
-const LOCAL_RADIUS_M: f64 = 128.;
-
 pub(super) struct Patch {
     faces: Vec<usize>,
     center: DVec3,
@@ -154,11 +152,13 @@ impl PatchCache {
         }
         self.resident.resize_with(patches.len(), || None);
         self.remap.resize(planet.sites.len(), usize::MAX);
-        let anchored = field.revision().is_some() && view.zoom <= detail::MIN_ZOOM_M;
+        let anchor_radius = T::REFINEMENT.anchor_radius_m();
+        let min_zoom = T::REFINEMENT.min_edge_m / T::REFINEMENT.per_altitude;
+        let anchored = field.revision().is_some() && view.zoom <= min_zoom;
         let rebase_distance = if anchored {
-            LOCAL_RADIUS_M
+            anchor_radius
         } else {
-            (view.zoom * 0.1).max(LOCAL_RADIUS_M)
+            (view.zoom * 0.1).max(anchor_radius)
         };
         let rebase = self.origin.distance(view.center) > rebase_distance;
         if rebase {
@@ -166,12 +166,11 @@ impl PatchCache {
         }
         let up = view.center / radius_m;
         let nominal = view.center + up * view.zoom;
-        // Below the sampling floor a 128 m move stays well inside the
-        // full-resolution disk (46 / 0.08 = 575 m). Anchor *all* patches
+        // Below the sampling floor anchor all patches
         // together, including their base collapse morphs. Visibility and
         // ground contact still use the actual eye on every frame.
         let (center, zoom) = if anchored {
-            (self.origin, detail::MIN_ZOOM_M)
+            (self.origin, min_zoom)
         } else {
             (view.center, view.zoom)
         };
@@ -260,7 +259,7 @@ impl PatchCache {
                 }
                 .refine(&mut vertices, &input.triangles);
                 let result = build(&vertices, &triangles, &influence);
-                if anchored && patch.center.distance(center) <= patch.radius + LOCAL_RADIUS_M {
+                if anchored && patch.center.distance(center) <= patch.radius + anchor_radius {
                     refined = Some((vertices, triangles));
                 }
                 result
