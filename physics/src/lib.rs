@@ -6,6 +6,7 @@
 
 mod ephemeris;
 mod frame;
+pub mod meteor_entry;
 
 pub use frame::SurfaceFrame;
 use glam::DVec3;

@@ -158,6 +158,23 @@ same simulated hour and checks each body against a 5 s step reference
 within 0.1 m and 1 µm/s. These tolerances measure numerical agreement
 between rates, independent of astronomical accuracy.
 
+### Meteoroid entry
+
+The [headless example](physics/examples/meteor_entry.rs) starts a 1 m
+sphere at 120 km with an Earth-relative speed of 20 km/s. Compare
+vacuum with a synthetic, co-rotating exponential atmosphere using
+
+```sh
+cargo run -p apsinaut-physics --example meteor_entry -- --vacuum > vacuum.csv
+cargo run -p apsinaut-physics --example meteor_entry > entry.csv
+```
+
+Each CSV includes the initial state, samples every 1/128 s and one final
+event. The example prints peak dynamic pressure and the outcome to stderr.
+The particle keeps its mass throughout the run. A sphere crossing marks
+zero height above the reference radius, independent of terrain. See the
+[scenario and convergence results](doc/PLAN.md) for assumptions and errors.
+
 ## Sun and simulation time
 
 Earth sessions start at **2026-03-23 03:00 UTC**, at 1×. The camera
