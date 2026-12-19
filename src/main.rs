@@ -1,14 +1,14 @@
 mod ascent;
+mod capture;
 mod earth;
 mod view;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
-    let capture = std::env::args()
-        .any(|arg| matches!(arg.as_str(), "--capture-ascent" | "--capture-ascent-video"));
+    let capture = std::env::args().find_map(|arg| capture::Capture::from_arg(&arg));
     let mut app = App::new();
-    if capture {
+    if capture.is_some() {
         app.add_plugins(
             DefaultPlugins
                 .set(bevy::render::RenderPlugin {
@@ -38,7 +38,12 @@ fn main() -> AppExit {
     app.add_plugins((
         earth::EarthPlugin,
         view::ViewPlugin,
-        ascent::AscentPlugin { capture },
-    ))
-    .run()
+        ascent::AscentPlugin {
+            capture: capture.is_some(),
+        },
+    ));
+    if let Some(mode) = capture {
+        app.add_plugins(mode);
+    }
+    app.run()
 }

@@ -1,87 +1,17 @@
-//! Unindexed, flat-shaded scenery. All dimensions in local meters.
+//! The ascent and orbit share one progressive mesh and use different materials.
 use super::{Layer, Paint};
-use crate::earth::{RADIUS_M, indices, terrain_lift_m, terrain_lighting};
-use bevy::{
-    asset::RenderAssetUsages,
-    math::DVec3,
-    prelude::*,
-    render::{render_resource::PrimitiveTopology, storage::ShaderBuffer},
-};
-
-// The patch origin is on the coast. Measure elevation along Earth's radius
-// so the tangent plane's drop with distance cannot hide distant peaks.
-fn terrain_vertex(local: Vec3) -> Vec3 {
-    let radial = local.as_dvec3() + DVec3::Y * RADIUS_M;
-    let radius = radial.length();
-    let lift = terrain_lift_m(radius - RADIUS_M);
-    (local.as_dvec3() + radial * (lift / radius)).as_vec3()
-}
-
-const FACETS: &[u8] = include_bytes!("../../assets/earth/wenchang-facets.bin");
-
-fn terrain() -> Mesh {
-    let data = include_bytes!("../../assets/earth/wenchang.bin");
-    let count = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
-    let (vertices, faces) = data[4..].split_at(count * 16);
-    let (points, coast): (Vec<_>, Vec<_>) = vertices
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .map(|v| {
-            let [x, y, z, shore] =
-                [0, 4, 8, 12].map(|i| f32::from_le_bytes(v[i..i + 4].try_into().unwrap()));
-            (terrain_vertex(Vec3::new(x, y, z)), shore)
-        })
-        .unzip();
-    let (faces, remainder) = faces.as_chunks::<11>();
-    assert!(remainder.is_empty());
-    let mut positions = Vec::with_capacity(faces.len() * 3);
-    let mut shore_and_size = Vec::with_capacity(faces.len() * 3);
-    let mut colors = Vec::with_capacity(faces.len() * 3);
-    for face in faces {
-        let corners = indices(face);
-        let mut color = Color::srgb_u8(face[6], face[7], face[8])
-            .to_linear()
-            .to_f32_array();
-        // Regional elevation in meters, or -1 for water.
-        color[3] = -f32::from(i16::from_le_bytes([face[9], face[10]]));
-        let [a, b, c] = corners.map(|i| points[i]);
-        let size = (b - a).cross(c - a).length().sqrt();
-        shore_and_size.extend(corners.map(|i| [coast[i], size]));
-        positions.extend([a.to_array(), b.to_array(), c.to_array()]);
-        colors.extend([color; 3]);
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, shore_and_size)
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_1,
-        terrain_lighting(
-            &points,
-            DVec3::Y * RADIUS_M,
-            1.,
-            faces.iter().map(|f| indices(f)),
-        ),
-    )
-    .with_computed_flat_normals()
-}
+use crate::earth::Earth;
+use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 
 pub(super) fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    earth: Res<Earth>,
     mut materials: ResMut<Assets<Paint>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let paint = materials.add(Paint {
         planet: Vec4::ZERO,
-        facets: buffers.add(ShaderBuffer::new(
-            FACETS.to_vec(),
-            RenderAssetUsages::RENDER_WORLD,
-        )),
+        facets: earth.facets.clone(),
     });
     let mut sky = Sphere::new(10_000_000.)
         .mesh()
@@ -94,10 +24,14 @@ pub(super) fn spawn(
         vec![[0., 0., 0., 2.]; sky.count_vertices()],
     );
     sky.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; sky.count_vertices()]);
-    for (layer, mesh) in [(Layer::Sky, sky), (Layer::Terrain, terrain())] {
+    for (layer, mesh) in [
+        (Layer::Sky, meshes.add(sky)),
+        (Layer::Terrain, earth.mesh.clone()),
+    ] {
         commands.spawn((
             layer,
-            Mesh3d(meshes.add(mesh)),
+            Mesh3d(mesh),
+            NoFrustumCulling,
             MeshMaterial3d(paint.clone()),
             Visibility::Hidden,
         ));
@@ -107,6 +41,7 @@ pub(super) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::earth::{FACETS, full_patch as terrain};
     use bevy::mesh::VertexAttributeValues;
     use std::collections::HashSet;
 
@@ -134,19 +69,6 @@ mod tests {
                 depth[child + 1] = depth[i] + 1;
             }
         }
-    }
-
-    #[test]
-    fn distant_peaks_use_radial_elevation() {
-        let origin = DVec3::Y * RADIUS_M;
-        let up = DVec3::new(0.3, 0.95, 0.).normalize();
-        let local = |height| up * (RADIUS_M + height) - origin;
-        let lowland = local(500.).as_vec3();
-        // Unmodified terrain should round-trip exactly.
-        assert_eq!(terrain_vertex(lowland), lowland);
-        let peak = terrain_vertex(local(4_000.).as_vec3());
-        // Allow 25 cm for two f32 roundings about 1,920 km from Wenchang.
-        assert!(peak.as_dvec3().distance(local(6_000.)) < 0.25);
     }
 
     #[test]

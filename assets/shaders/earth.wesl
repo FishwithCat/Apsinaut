@@ -1,9 +1,9 @@
-import package::shaders::hillshade::{downhill, hillshade};
+import package::shaders::hillshade::hillshade;
+import package::shaders::facets::regional_paint;
 import package::shaders::atmosphere::{atmosphere, sunlight, globe_sun, EARTH_RADIUS};
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_view_bindings::view,
-    view_transformations::position_world_to_clip,
 };
 
 @vertex
@@ -11,9 +11,12 @@ fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
     let p = v.position;
     var out: VertexOutput;
-    out.position = position_world_to_clip(p);
+    // Vertex positions are already camera-relative. Only rotate them.
+    let local = (view.view_from_world * vec4(p, 0.0)).xyz;
+    out.position = view.clip_from_view * vec4(local, 1.0);
     out.world_position = vec4(p, 1.0);
-    out.world_normal = normalize(p);
+    out.world_normal = v.normal;
+    out.uv = v.uv;
     out.color = v.color;
     out.uv_b = v.uv_b;
     return out;
@@ -21,20 +24,42 @@ fn vertex(input: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let p = in.world_position.xyz;
-    let eye = normalize(view.world_position - p);
-    let normal = normalize(cross(dpdy(p), dpdx(p)));
+    let offset = in.world_position.xyz;
+    let p = offset + view.world_position;
+    let eye = -normalize(offset);
+    let normal = normalize(cross(dpdy(offset), dpdx(offset)));
     // Studio lighting follows the viewer, keeping every longitude inspectable.
     let sun = globe_sun(view.world_from_view);
     let diffuse = max(0.0, dot(normal, sun));
     let light = vec3(0.20, 0.26, 0.38) + diffuse * sunlight(p * EARTH_RADIUS, sun) * vec3(1.12, 1.10, 1.08);
     let glint = pow(max(dot(normal, normalize(eye + sun)), 0.0), 52.0);
-    let slope = downhill(p * EARTH_RADIUS, in.uv_b.x);
-    let strength = (1.0 - in.color.a) * smoothstep(10.0,140.0,in.uv_b.x)
+    let slope = in.world_normal;
+    let water = step(0.5, in.color.a);
+    let strength = (1.0 - water) * smoothstep(10.0,140.0,in.uv_b.x)
                  * (1.0 - smoothstep(1.1,1.7,length(view.world_position)));
     let base = in.color.rgb * light;
     let relief = hillshade(base, slope, sun, in.uv_b.y);
-    let surface = mix(base, relief, strength) + in.color.a * glint * vec3(0.06, 0.14, 0.17);
-    let distance = length(view.world_position - p) * EARTH_RADIUS;
+    var surface = mix(base, relief, strength) + water * glint * vec3(0.06, 0.14, 0.17);
+    let distance = length(offset) * EARTH_RADIUS;
+    // The close-range inset uses the same nested shading and shore field
+    // as the ascent. Its influence goes to zero well inside the shared rim.
+    let footprint = mat2x2(dpdx(in.uv), dpdy(in.uv));
+    let weight = (1.0 - smoothstep(160000.0,320000.0,length(in.uv)))
+               * (1.0 - smoothstep(90000.0,490000.0,distance));
+    if weight > 0.0 {
+        let incidence = max(0.055,abs(dot(eye,normalize(p))));
+        let px = 400.0 * view.clip_from_view[1][1] * pow(incidence,0.65) / max(1.0,distance);
+        var local = regional_paint(in.uv, water > 0.5, px, footprint);
+        let shore = abs(in.color.a - water);
+        let near = 1.0 - smoothstep(5000.0,15000.0,length(in.uv));
+        if water > 0.5 {
+            let shallows = mix(vec3(0.105,0.72,0.62),local,smoothstep(0.0,850.0,shore));
+            local = mix(local, mix(vec3(0.86,0.96,0.88),shallows,smoothstep(1.0,2.0,shore)),near);
+        } else {
+            let sand = mix(vec3(0.61,0.32,0.14),vec3(0.95,0.69,0.3),smoothstep(4.0,5.0,shore));
+            local = mix(local, sand, near*(1.0-smoothstep(24.0,27.0,shore)));
+        }
+        surface = mix(surface, local * light, weight);
+    }
     return vec4(atmosphere(view.world_position * EARTH_RADIUS, -eye, distance, sun, surface), 1.0);
 }

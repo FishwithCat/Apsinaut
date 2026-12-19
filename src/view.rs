@@ -12,6 +12,9 @@ use crate::earth::{RADIUS_M, position_m, render_position};
 #[derive(Component)]
 pub struct GlobeLayer;
 
+/// Globe coordinates use one Earth radius per render unit.
+pub const NEAR: f32 = (0.5 / RADIUS_M) as f32;
+
 pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {
@@ -32,7 +35,8 @@ impl Material for Space {
     }
 }
 
-/// Sub-camera longitude and latitude in radians, altitude above mean sea level.
+/// Sub-camera longitude and latitude in radians. Zoom is measured in meters
+/// above sea level in orbit and above the local mesh near the ground.
 #[derive(Resource)]
 pub struct Orbit {
     lon: f64,
@@ -51,9 +55,28 @@ impl Default for Orbit {
 }
 
 impl Orbit {
+    pub(crate) fn from_degrees(lon: f64, lat: f64, altitude_m: f64) -> Self {
+        Self {
+            lon: lon.to_radians(),
+            lat: lat.to_radians(),
+            altitude_m,
+        }
+    }
+
+    pub(crate) fn eye_m(&self) -> bevy::math::DVec3 {
+        position_m(self.lon, self.lat, self.altitude_m)
+    }
+
     fn transform(&self) -> Transform {
-        let eye = render_position(position_m(self.lon, self.lat, self.altitude_m));
-        Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y)
+        let eye = render_position(self.eye_m());
+        let mut camera = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+        // Ease from a north-up map to a low oblique view. At ground level
+        // the horizon gives a useful view even on a broad, flat triangle.
+        let k = ((300_000. / self.altitude_m).ln() / (300_000_f64 / 60.).ln()).clamp(0., 1.);
+        let tilt = (k * k * (3. - 2. * k)) as f32;
+        camera.rotate_local_z(-46_f32.to_radians() * tilt);
+        camera.rotate_local_x(82_f32.to_radians() * tilt);
+        camera
     }
 }
 
@@ -69,7 +92,7 @@ fn setup(
         DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
             fov: 42_f32.to_radians(),
-            near: 0.001,
+            near: NEAR,
             ..default()
         }),
         orbit.transform(),
@@ -99,7 +122,7 @@ pub fn navigate(
     if track.active() {
         return;
     }
-    if mouse.pressed(MouseButton::Left) {
+    if mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
         let speed = 0.001 * orbit.altitude_m / RADIUS_M;
         orbit.lon -= motion.delta.x as f64 * speed;
         orbit.lat = (orbit.lat + motion.delta.y as f64 * speed).clamp(-1.569, 1.569);
@@ -110,7 +133,10 @@ pub fn navigate(
             MouseScrollUnit::Pixel => 0.002,
         };
         let zoom = (-rate * scroll.delta.y as f64).exp();
-        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(400_000.0, 40_000_000.0);
+        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(8.0, 40_000_000.0);
+    }
+    if keys.just_pressed(KeyCode::KeyW) {
+        *orbit = Orbit::from_degrees(110.95113, 19.60392, 8.);
     }
     if keys.just_pressed(KeyCode::KeyR) {
         *orbit = Orbit::default();
@@ -144,13 +170,13 @@ mod tests {
         app.world_mut()
             .resource_mut::<AccumulatedMouseScroll>()
             .delta
-            .y = 100.0;
+            .y = 200.0;
         app.update();
 
         let orbit = app.world().resource::<Orbit>();
         assert!(orbit.lon < Orbit::default().lon && orbit.lat > Orbit::default().lat);
         // Clamping and resetting assign exact constants, so no tolerance is needed.
-        assert_eq!(orbit.altitude_m, 400_000.0);
+        assert_eq!(orbit.altitude_m, 8.0);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::KeyR);

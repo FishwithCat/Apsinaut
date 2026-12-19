@@ -1,4 +1,4 @@
-"""Bake the two globe meshes. Run from the project root, see README.md."""
+"""Bake the global mesh and its continuous level-of-detail hierarchy. Run from the project root, see README.md."""
 
 import hashlib
 from pathlib import Path
@@ -9,6 +9,8 @@ import rasterio
 import shapefile
 import shapely
 from scipy.spatial import ConvexHull, cKDTree
+
+from build_lod import MIN_FOCAL_PX, MORPH, hierarchy
 
 DATA = Path("target/data")
 OUT = Path("assets/earth")
@@ -94,7 +96,33 @@ def surface_colors(coords, height, depth, land, rng):
     return np.clip(rgb * rng.uniform(0.91, 1.08, (len(rgb), 1)), 0, 255).astype("u1")
 
 
-def bake(name, dem, land, count, tolerance, peak_block):
+RADIUS_M = 6_371_000
+
+
+def wenchang():
+    """Read the full-resolution patch in east/up/south coordinates."""
+    with (OUT / "wenchang.bin").open("rb") as f:
+        count = struct.unpack("<I", f.read(4))[0]
+        vertices = np.fromfile(f, "<4f", count).astype(float)
+        local = np.fromfile(f, [("tri", "<3H"), ("rgb", "3B"), ("h", "<h")])
+    lon, lat = np.radians([110.95113, 19.60392])
+    east = np.array([np.cos(lon), 0, -np.sin(lon)])
+    up = directions(np.array([[lon, lat]]))[0]
+    frame = np.array([east, up, np.cross(east, up)])
+    points = (vertices[:, :3] + [0, RADIUS_M, 0]) @ frame
+    return points, local["tri"].astype(int), local["h"] >= 0
+
+
+def boundary(tri):
+    edges = np.stack([tri, np.roll(tri, -1, axis=1)], axis=-1).reshape(-1, 2)
+    _, first, n = np.unique(
+        np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True
+    )
+    assert n.max() == 2
+    return edges[first[n == 1]]
+
+
+def bake(dem, land, count=98000, tolerance=0.1, peak_block=60):
     rng = np.random.default_rng(42)
     # Limit the chord length so open-ocean vertices cannot cut across long coasts.
     land = land.simplify(tolerance)
@@ -102,7 +130,13 @@ def bake(name, dem, land, count, tolerance, peak_block):
     shore = shapely.get_coordinates(land.segmentize(100 / np.sqrt(count)))
     # Canonicalize duplicate polygon endpoints, including the date line and poles.
     shore[:, 0] = (shore[:, 0] + 180) % 360 - 180
-    shore[np.abs(shore[:, 1]) > 89.999, 0] = 0
+    # Natural Earth closes Antarctica along the map boundary. These
+    # artificial edges and the pole are inland, not zero-height coasts.
+    dateline = np.isclose(shore[:, 0], -180, rtol=0, atol=1e-6)
+    across = shapely.contains_xy(land, -179.99999, shore[:, 1]) & shapely.contains_xy(
+        land, 179.99999, shore[:, 1]
+    )
+    shore = shore[~(dateline & across) & (np.abs(shore[:, 1]) < 89.999)]
     shore = np.radians(np.unique(np.round(shore, 5), axis=0))
     peaks = high_points(dem, peak_block)
     anchors = np.vstack([shore, peaks])
@@ -118,27 +152,63 @@ def bake(name, dem, land, count, tolerance, peak_block):
     # Triangulate exactly the same angular samples as the runtime decodes.
     coords = coords.astype("<f4").astype(float)
     xyz = directions(coords)
-    faces = ConvexHull(xyz).simplices.copy()
-    a, b, c = xyz[faces].transpose(1, 0, 2)
+    local, patch, patch_land = wenchang()
+    radii = np.linalg.norm(local, axis=1)
+    unit = local / radii[:, None]
+    # The outer rim is shared by both triangulations. Keep an empty band
+    # beyond it so that the spherical hull connects consecutive rim sites.
+    rim = boundary(patch)[:, 0]
+    axis = directions(np.radians([[110.95113, 19.60392]]))[0]
+    outside = (xyz @ axis) < np.sqrt(1 - (3_390_000 / RADIUS_M) ** 2)
+    merged = np.vstack([unit[rim], xyz[outside]])
+    shell = ConvexHull(merged).simplices.copy()
+    shell = shell[(shell >= len(rim)).any(axis=1)]
+    a, b, c = merged[shell].transpose(1, 0, 2)
     inward = (np.cross(b - a, c - a) * a).sum(axis=1) < 0
-    faces[inward] = faces[inward, ::-1]
-    centers = angles(a + b + c)
-    dry = shapely.contains_xy(land, *np.degrees(centers).T)
+    shell[inward] = shell[inward, ::-1]
+    ids = np.r_[rim, np.arange(outside.sum()) + len(unit)]
+    faces = np.vstack([patch, ids[shell]])
+    xyz = np.vstack([unit, xyz[outside]])
+    assert len(faces) == 2 * len(xyz) - 4 and not len(boundary(faces))
+    centers = angles(xyz[faces].sum(axis=1))
+    dry = np.r_[
+        patch_land, shapely.contains_xy(land, *np.degrees(centers[len(patch) :]).T)
+    ]
     heights = np.maximum(0, sample(dem, coords))
     heights[: len(shore)] = 0
+    heights = np.r_[radii - RADIUS_M, heights[outside]]
     heights[faces[~dry]] = 0
-    heights = np.rint(heights).astype("<i2")
+    heights[: len(local)] = np.maximum(0, radii - RADIUS_M)
     colors = surface_colors(
         centers, heights[faces].mean(axis=1), sample(dem, centers), dry, rng
     )
-    assert len(coords) < 65536 and len(faces) == 2 * len(coords) - 4
-    print(name, len(coords), "vertices,", len(faces), "faces, max", heights.max(), "m")
-    with (OUT / f"{name}.bin").open("wb") as f:
-        f.write(struct.pack("<I", len(coords)))
-        for (lon, lat), h in zip(coords, heights):
-            f.write(struct.pack("<ffh", lon, lat, h))
-        for (a, b, c), (r, g, blue), water in zip(faces, colors, ~dry):
-            f.write(struct.pack("<HHHBBB?", a, b, c, r, g, blue, water))
+    points = xyz * (RADIUS_M + heights[:, None])
+    # Ease out of the stricter error budget within the high-resolution inset.
+    distance = np.linalg.norm(points - RADIUS_M * axis, axis=1)
+    local_weight = np.clip((90_000 - distance) / 70_000, 0, 1)
+    ops = hierarchy(points, heights, faces, dry, local_weight)
+    print(len(xyz), "vertices,", len(faces), "faces,", len(ops), "collapses")
+    # Local vertices and faces are stored only in wenchang.bin. Include
+    # their globe colors here so the same geometry can use both palettes.
+    with (OUT / "globe.bin").open("wb") as f:
+        f.write(
+            struct.pack(
+                "<4s4I2f",
+                b"LOD1",
+                len(local),
+                len(patch),
+                outside.sum(),
+                len(ops),
+                MIN_FOCAL_PX,
+                MORPH,
+            )
+        )
+        for (lon, lat), h in zip(coords[outside], heights[len(local) :]):
+            f.write(struct.pack("<ffh", lon, lat, round(h)))
+        f.write(np.column_stack((colors, ~dry)).astype("u1").tobytes())
+        f.write(faces[len(patch) :].astype("<u4").tobytes())
+        for src, dest, scale in ops:
+            f.write(struct.pack("<IIf", int(src), int(dest), scale))
 
 
 if __name__ == "__main__":
@@ -160,5 +230,4 @@ if __name__ == "__main__":
         assert dem.min() > -12000 and dem.max() < 9000, (
             "Unexpected elevation or missing data"
         )
-    bake("orbit", dem, land, 5400, 0.40, 180)
-    bake("regional", dem, land, 38000, 0.15, 60)
+    bake(dem, land)

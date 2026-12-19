@@ -1,5 +1,4 @@
 //! Fixed visual reference track, independent of flight dynamics.
-mod capture;
 mod scenery;
 
 use bevy::{
@@ -25,9 +24,7 @@ impl Plugin for AscentPlugin {
             .init_resource::<Track>()
             .add_systems(Startup, scenery::spawn)
             .add_systems(Update, place.after(navigate));
-        if self.capture {
-            app.add_plugins(capture::CapturePlugin);
-        } else {
+        if !self.capture {
             app.add_systems(Update, control.before(navigate));
         }
     }
@@ -64,6 +61,16 @@ pub struct Track {
 }
 
 impl Track {
+    /// Camera in launch-frame east/up/south meters from Earth's center.
+    pub(crate) fn eye_m(&self) -> Option<DVec3> {
+        self.phase.map(|t| Shot::at(t).origin + DVec3::Y * RADIUS_M)
+    }
+
+    pub(crate) fn seek(&mut self, seconds: f64) {
+        self.phase = Some(seconds / 6.);
+        self.playing = false;
+    }
+
     pub fn active(&self) -> bool {
         self.phase.is_some()
     }
@@ -75,7 +82,7 @@ fn control(
     scroll: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     time: Res<Time>,
 ) {
-    if keys.just_pressed(KeyCode::KeyR) {
+    if keys.just_pressed(KeyCode::KeyR) || keys.just_pressed(KeyCode::KeyW) {
         *track = Track::default();
         return;
     }
@@ -167,13 +174,11 @@ impl Shot {
     }
 }
 
-type SceneryFilter = (Without<GlobeLayer>, Without<Camera3d>);
-
 fn place(
     track: Res<Track>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut globe: Query<&mut Visibility, With<GlobeLayer>>,
-    mut layers: Query<(&Layer, &mut Visibility, &mut Transform), SceneryFilter>,
+    mut layers: Query<&mut Visibility, (With<Layer>, Without<GlobeLayer>)>,
     mut paints: ResMut<Assets<Paint>>,
 ) {
     if !track.is_changed() {
@@ -191,10 +196,10 @@ fn place(
         return;
     };
     let Some(phase) = track.phase else {
-        for (_, mut visible, _) in &mut layers {
+        for mut visible in &mut layers {
             *visible = Visibility::Hidden;
         }
-        lens.near = 0.001;
+        lens.near = crate::view::NEAR;
         lens.far = PerspectiveProjection::default().far;
         return;
     };
@@ -206,12 +211,8 @@ fn place(
     for (_, paint) in paints.iter_mut() {
         paint.planet = center.as_vec3().extend(shot.altitude_m as f32);
     }
-    for (layer, mut visible, mut tr) in &mut layers {
+    for mut visible in &mut layers {
         *visible = Visibility::Inherited;
-        tr.translation = match layer {
-            Layer::Terrain => (-shot.origin).as_vec3(),
-            Layer::Sky => Vec3::ZERO,
-        };
     }
 }
 
@@ -328,7 +329,7 @@ mod tests {
             let Projection::Perspective(lens) = world.get::<Projection>(camera).unwrap() else {
                 panic!()
             };
-            assert_eq!(lens.near, if i == 4 { 0.001 } else { 0.5 });
+            assert_eq!(lens.near, if i == 4 { crate::view::NEAR } else { 0.5 });
         }
     }
 }
