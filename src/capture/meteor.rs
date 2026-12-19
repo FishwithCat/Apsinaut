@@ -4,8 +4,11 @@ use crate::{
     body::SurfaceState,
     celestial::SkyState,
     earth::BODY,
-    meteor::{Angle, Emission, Layer, MeteorView},
-    simulation::{SimulationClock, entry::Timeline},
+    meteor::{Angle, Emission, Layer, MeteorView, Shock},
+    simulation::{
+        SimulationClock,
+        entry::{DisplayPoint, Timeline},
+    },
     view::{METEOR_EXPOSURE_EV, Orbit},
 };
 use bevy::{
@@ -30,15 +33,31 @@ pub(super) struct Shot {
     pub linear: bool,
 }
 
+const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m";
+
+fn write_flow(file: &mut impl Write, point: DisplayPoint) {
+    let [x, y, z] = point.air_relative_velocity_m_s.to_array();
+    let shock = Shock::new(point);
+    writeln!(
+        file,
+        "{x},{y},{z},{},{},{},{}",
+        point.density_kg_m3,
+        shock.visibility,
+        shock.gap_r * point.radius_m,
+        shock.thickness_r * point.radius_m
+    )
+    .unwrap();
+}
+
 fn write_curve(entry: &Timeline, directory: &Path) {
     let mut curve = BufWriter::new(File::create(directory.join("light.csv")).unwrap());
-    writeln!(curve, "elapsed_s,height_m,temperature_k,radius_m,efficiency,optical_proxy_w,optical_energy_j,surface_w,head_w,wake_w").unwrap();
+    writeln!(curve, "elapsed_s,height_m,temperature_k,radius_m,efficiency,optical_proxy_w,optical_energy_j,surface_w,head_w,wake_w,{FLOW_COLUMNS}").unwrap();
     for t in entry.sample_times() {
         let p = entry.point(t);
         let light = Emission::new(p, 1.);
-        writeln!(
+        write!(
             curve,
-            "{t},{},{},{},{},{},{},{},{},{}",
+            "{t},{},{},{},{},{},{},{},{},{},",
             p.height_m,
             p.temperature_k,
             p.radius_m,
@@ -50,6 +69,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
             light.wake_w
         )
         .unwrap();
+        write_flow(&mut curve, p);
     }
     curve.flush().unwrap();
 }
@@ -111,6 +131,15 @@ pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
             doubled.linear = true;
             doubled.view.gas_scale = 2.;
             probes.push(doubled);
+            for (suffix, angle) in [
+                ("oblique", Angle::Oblique),
+                ("axial", Angle::Axial),
+                ("downstream", Angle::Downstream),
+            ] {
+                let mut isolated = side(format!("optical-{suffix}-gas"), Layer::Gas);
+                isolated.view.angle = angle;
+                frames.push(isolated);
+            }
             for (suffix, angle) in [
                 ("oblique", Angle::Oblique),
                 ("axial", Angle::Axial),
@@ -187,7 +216,7 @@ impl Shot {
             .count();
         let light = Emission::new(point, self.view.gas_scale);
         let mut file = File::create(directory.join(format!("{}.csv", self.name))).unwrap();
-        writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m,radius_m,efficiency,optical_proxy_w,surface_w,head_w,wake_w,layer,angle,studio,exposure_ev,tone_curve,bloom,clipped_pixels").unwrap();
+        writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m,radius_m,efficiency,optical_proxy_w,surface_w,head_w,wake_w,layer,angle,studio,exposure_ev,tone_curve,bloom,clipped_pixels,{FLOW_COLUMNS}").unwrap();
         write!(
             file,
             "{},{},{},{},{},{x},{y},{z},{w},{},",
@@ -216,12 +245,13 @@ impl Shot {
             light.wake_w
         )
         .unwrap();
-        writeln!(
+        write!(
             file,
-            "{:?},{:?},{},{METEOR_EXPOSURE_EV},Reinhard,{},{clipped}",
+            "{:?},{:?},{},{METEOR_EXPOSURE_EV},Reinhard,{},{clipped},",
             self.view.layer, self.view.angle, self.studio, self.view.bloom
         )
         .unwrap();
+        write_flow(&mut file, point);
     }
 
     // Read the actual linear attachment, including MSAA resolve and depth.

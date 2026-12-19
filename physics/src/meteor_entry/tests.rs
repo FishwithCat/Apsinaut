@@ -44,6 +44,15 @@ fn co_rotating_point_and_zero_airspeed() {
     let sample = flight.sample(Atmosphere::Exponential, None);
     eprintln!("co-rotating residual: {:e} m/s", sample.airspeed_m_s);
     assert!(sample.airspeed_m_s < 1e-3);
+    // Add a known slip in all three J2000 axes. The same 1 mm/s
+    // differencing budget applies, including in the vacuum diagnostic.
+    let slip = DVec3::new(-600., 250., 75.);
+    flight.particle.velocity_m_s += slip;
+    for atmosphere in [Atmosphere::Vacuum, Atmosphere::Exponential] {
+        let s = flight.sample(atmosphere, None);
+        assert!(s.air_relative_velocity_m_s.distance(slip) < 1e-3);
+        assert_eq!(s.air_relative_velocity_m_s.length(), s.airspeed_m_s);
+    }
 
     let still = Flow {
         velocity_m_s: DVec3::ZERO,

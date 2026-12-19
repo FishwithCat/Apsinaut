@@ -10,6 +10,9 @@ use bevy::math::DVec3;
 pub struct DisplayPoint {
     /// Earth-centered, Earth-fixed meters (+X east at Greenwich, +Y north).
     pub position_m: DVec3,
+    /// Body velocity through the air in the same Earth-fixed axes (m/s).
+    pub air_relative_velocity_m_s: DVec3,
+    pub density_kg_m3: f64,
     pub elapsed_s: f64,
     pub height_m: f64,
     pub pressure_pa: f64,
@@ -24,6 +27,7 @@ pub struct DisplayPoint {
 struct Record {
     frame: Frame,
     position_m: DVec3,
+    air_relative_velocity_m_s: DVec3,
     light: LightSample,
 }
 
@@ -37,6 +41,7 @@ impl Record {
             .expect("valid, time-ordered entry frames");
         records.push(Self {
             position_m: fixed * (frame.particle.position_m - earth.position_m),
+            air_relative_velocity_m_s: fixed * frame.sample.air_relative_velocity_m_s,
             frame,
             light,
         });
@@ -180,6 +185,10 @@ impl Timeline {
         let optical_proxy_w = mix(left.optical_proxy_w, right.optical_proxy_w);
         DisplayPoint {
             position_m: a.position_m + (b.position_m - a.position_m) * f,
+            air_relative_velocity_m_s: a
+                .air_relative_velocity_m_s
+                .lerp(b.air_relative_velocity_m_s, f),
+            density_kg_m3: mix(s.density_kg_m3, t.density_kg_m3),
             elapsed_s: seconds,
             height_m: mix(s.height_m, t.height_m),
             pressure_pa: mix(s.dynamic_pressure_pa, t.dynamic_pressure_pa),
@@ -223,6 +232,12 @@ mod tests {
             // At sample times there is no interpolation or conversion of SI values.
             assert_eq!(s, replay.records[i].frame.sample);
             assert_eq!(p.pressure_pa, s.dynamic_pressure_pa);
+            assert_eq!(p.density_kg_m3, s.density_kg_m3);
+            // Rotate back at this frame's epoch. 1e-9 m/s covers two
+            // f64 matrix products at up to 20 km/s, including the last step.
+            let fixed = SurfaceFrame::Earth.rotation(replay.records[i].frame.system.seconds());
+            let velocity = fixed.transpose() * p.air_relative_velocity_m_s;
+            assert!(velocity.distance(s.air_relative_velocity_m_s) < 1e-9);
             assert_eq!(p.height_m, s.height_m);
             assert_eq!(p.mass_kg, s.mass_kg);
             assert_eq!(p.temperature_k, s.temperature_k);
@@ -252,6 +267,12 @@ mod tests {
         assert_eq!(replay.point(last + 1.), replay.point(last));
         let midpoint = (replay.point(before).position_m + replay.point(last).position_m) / 2.;
         assert!(mid.position_m.distance(midpoint) < 1e-8); // Same 10 nm budget.
+        let (a, b) = (replay.point(before), replay.point(last));
+        let velocity = (a.air_relative_velocity_m_s + b.air_relative_velocity_m_s) / 2.;
+        // The binary midpoint has exact weight 1/2. Allow f64 arithmetic
+        // roundoff at 140 m/s and near sea-level density.
+        assert!(mid.air_relative_velocity_m_s.distance(velocity) < 1e-12);
+        assert!((mid.density_kg_m3 - (a.density_kg_m3 + b.density_kg_m3) / 2.).abs() < 1e-14);
     }
 
     #[test]

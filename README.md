@@ -256,6 +256,12 @@ and `9s-gas.png` at the same exposure. The [capture guide](doc/METEOR_REALISM_PL
 covers the rock, wake and combined views, natural lighting, extra camera
 angles, pose and light CSVs, and linear GPU measurements.
 
+The [bow shock](doc/METEOR_REALISM_PLAN.md#phase-6-flow-and-geometry)
+follows the velocity through co-rotating air. Compare `optical-axial-gas.png`
+with `optical-downstream-gas.png` to see how the rock blocks the far side
+of the luminous layer. Speed and density control its visibility through
+synthetic thresholds.
+
 `peak` still marks maximum dynamic pressure. `optical` marks maximum gas
 power. The cyan arc in `last` marks the reference-sphere crossing.
 It makes no claim about surface contact. The optional [breakup experiment](physics/examples/fragmentation.rs)

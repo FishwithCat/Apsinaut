@@ -1,8 +1,8 @@
 # Meteor light, wake and cooling
 
-**Status** — Phases 4 and 5 are implemented. The [Phase 3 flight](PLAN.md)
+**Status** — Phases 4–6 are implemented. The [Phase 3 flight](PLAN.md)
 now drives separate graybody, gas and wake signals at fixed exposure.
-Phases 6–8 remain proposed. This is a physically motivated visualization
+Phases 7 and 8 remain proposed. This is a physically motivated visualization
 without observational calibration.
 
 The tracking camera should show a cold, faceted body entering the atmosphere,
@@ -22,7 +22,7 @@ Use the [synthetic Earth case](PLAN.md#reproducible-starting-case) at
 2026-03-23 03:00 UTC, 0° E, 0° N, 120 km, 20 km/s eastward at 45° below
 horizontal. Keep the 1 m sphere, exponential atmosphere, ablation and
 1/128 s RK4 step. The first command reproduces the flight. The second now captures the
-Phase 5 rendering of that flight.
+Phase 6 rendering of that flight.
 
 ```sh
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
@@ -197,7 +197,7 @@ curve. There is no total-light budget from which to deduct the surface.
 ### Fixed-exposure captures
 
 Run `cargo run -- --offline --capture-meteor`. The [capture sequence](../src/capture/meteor.rs)
-writes 48 PNG and pose CSV pairs plus `light.csv` and four linear GPU
+now writes 51 PNG and pose CSV pairs plus `light.csv` and four linear GPU
 readbacks to `target/meteor` for this flight. Ordinary cameras retain
 their previous settings. Meteor cameras accumulate opaque and additive
 light in linear RGBA16F. Bevy applies a fixed 0 EV adjustment (gain 1),
@@ -216,12 +216,16 @@ Bevy's natural bloom preset interactively.
   Pose CSV powers describe the sources before isolation. A clipped pixel
   has at least one encoded RGB channel equal to 255.
 - At the optical peak, `-oblique` rotates the eye 45° around local up,
-  `-axial` looks from 2° off the upstream chord direction at the same
+  `-axial` looks from 2° off the upstream direction at the same
   nominal range and `-wide` multiplies the side offset by ten. These views
-  also have natural variants. All use 1280 × 800 and a 42° vertical FOV.
+  also have natural variants. Phase 6 uses the instantaneous air-relative
+  velocity for the axial pose and adds three isolated gas views described
+  below. All use 1280 × 800 and a 42° vertical FOV.
 - The `-linear.csv` probes repeat the isolated gas poses on a floating-point
   target with tone mapping bypassed. They measure the maximum RGB channel
   and the sum of RGB across the image after depth testing and MSAA resolve.
+
+### Phase 5 measurements with the planar head
 
 | Gas-only time (s) | Linear maximum | Linear RGB sum | Peak sRGB code | Clipped pixels |
 | ---: | ---: | ---: | ---: | ---: |
@@ -239,8 +243,7 @@ and the new render had zero at unit gain. The body remained visible
 inside the bright leading region with bloom off. The side and oblique
 views showed a fading wake, and the wide view exposed its short extent.
 The nearly axial view compressed the planar gas layer to a narrow streak.
-The 80 ms chord capped at 16 m still approximates flow direction. A
-three-dimensional shock and wake history remain work for Phases 6 and 7.
+The 80 ms chord capped at 16 m supplied the Phase 5 flow direction.
 
 Formatting, strict workspace Clippy, physics and workspace tests and the
 separate meteor GPU test passed. Both telemetry exports matched their
@@ -253,15 +256,15 @@ and a clear horizon at 1.8 m. No meteor layer appeared in those views.
 
 ## Phase 6 — Build a three-dimensional bow shock layer
 
-- [ ] Export the full air-relative velocity vector from the existing flow
+- [x] Export the full air-relative velocity vector from the existing flow
   calculation. Rotate it into Earth-fixed axes at each sample's timestamp.
   Orient the nose along the body's motion through air and the wake opposite
   it. Handle zero speed without normalizing a zero vector.
-- [ ] Replace the circular glow with a faceted detached cap and swept-back
+- [x] Replace the circular glow with a faceted detached cap and swept-back
   flanks. Put emission in the gas between the body and shock. Scale the
   gap and thickness with radius and flow conditions. Treat their ratios
   as visual parameters until constrained by a suitable flow model.
-- [ ] Fade the cap in rarefied flow and remove it in subsonic flight.
+- [x] Fade the cap in rarefied flow and remove it in subsonic flight.
   The current atmosphere supplies density alone. Specify air temperature,
   sound speed and mean free path before using Mach and Knudsen numbers.
   Document any temporary speed and density gates as synthetic inputs.
@@ -272,6 +275,91 @@ and a clear horizon at 1.8 m. No meteor layer appeared in those views.
 stays upstream as the camera moves, clears the solid mesh and disappears
 in vacuum. The rock occludes gas behind it. Check that rotating the camera
 never rotates the flow and that the mesh remains stable near the flow axis.
+
+### Phase 6 flow and geometry
+
+The [physics sample](../physics/src/meteor_entry.rs) exposes the same
+J2000 velocity vector used by drag, in m/s relative to co-rotating air.
+[Playback](../src/simulation/entry.rs) rotates each vector at its own
+sample epoch before interpolating its components and density. The
+Earth-fixed axes are +X east at Greenwich, +Y north and +Z through the
+equator at Greenwich. The nose follows the normalized vector. The ribbon
+points the other way and keeps only the length of the previous 80 ms
+chord, capped at 16 m. At zero speed both layers go dark and the mesh
+uses +X as a fallback axis.
+
+The [shock mesh](../src/meteor/shock.rs) uses 16 nested, double-sided
+sheets. Each has 16 sides and ten rings spaced 0.3 rock radii apart.
+In units of the current radius, let `s` be distance from the flow axis
+and `z` distance upstream from the center. The innermost gas boundary
+has a nose gap `g` above the rock. The outer shock is another `h` farther
+upstream. For sheet `i` from 0 to 15, the [shader](../assets/shaders/meteor.wesl)
+places vertices at
+
+```text
+u = (i + 0.5) / 16
+z = 1 + g + u h − 0.44 s²
+vertex weight = 6 u (1 − u) exp(−1.6 s²) / 16
+```
+
+The shader builds the two transverse axes from the nose and Earth-fixed
+north, switching to +X near the poles of that basis. Camera rotation
+leaves the facets in place. The opaque rock writes
+depth first. Each sheet adds light only where it passes that depth test,
+so the near flank can light pixels inside the silhouette. These weights
+approximate a luminous layer without solving radiative transfer.
+
+All flow thresholds and dimensions are synthetic. Let `S(x, a, b)` be
+`t² (3 − 2t)` for `t = clamp((x − a) / (b − a), 0, 1)`. With density
+`ρ` in kg/m³ and airspeed `v` in m/s, the display uses
+
+```text
+dense      = S(ρ, 1e−6, 1e−4)
+visibility = dense × S(v, 350, 1200)
+spread     = 1 − dense × S(v, 350, 18000)
+g          = 0.10 + 0.10 spread
+h          = 0.32 + 0.20 spread
+```
+
+The speed cutoff stands in for the transition to subsonic flight.
+This atmosphere supplies no air temperature, sound speed or mean free
+path, so the renderer uses neither Mach nor Knudsen numbers. Visibility
+scales only the head's display amplitude. The original power split,
+integrated energy and flight remain unchanged. Capture pose files and
+`target/meteor/light.csv` append the three Earth-fixed velocity components,
+density, visibility, inner gap and layer thickness in meters.
+
+### Phase 6 measurements
+
+For the same 1/128 s baseline, visibility first rose above zero at
+0.0625 s, reached one at 2.8359375 s and returned to zero at 18.0625 s
+(349.87 m/s). At the optical peak the 0.4435 m rock had a 0.0446 m
+inner gap and 0.1424 m layer thickness along the nose. Even at minimum
+gap, every triangle plane cleared the unit sphere by over 5% of its
+radius. Tests also cover vacuum, zero velocity and both transition ramps.
+
+| Gas-only time (s) | Linear maximum | Linear RGB sum | Peak sRGB code | Clipped pixels |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 1.882813 | 3,101.23 | 211 | 0 |
+| 6.65625 | 32.125000 | 41,478.90 | 252 | 0 |
+| 9 | 0.380127 | 213.88 | 143 | 0 |
+
+At fixed exposure, doubling head power gave a maximum of 64.25 and
+a sum of 82,957.81. The side and `optical-oblique-gas` views showed
+a bright upstream crescent with dimmer flanks. In `optical-axial-gas`
+the nose filled a faceted disk. From directly behind at the same range,
+`optical-downstream-gas` showed a dark rock silhouette inside a bright
+ring. The central 30 × 30 pixels were black in the rear view and bright
+in the near-axial view. The gas-only images at entry and 20 s were black.
+The wide view still shows the short ribbon. The sea occluded the lower
+half of the crossing marker.
+
+Formatting, strict physics and workspace Clippy, physics and workspace
+tests and the meteor GPU test passed. Both headless exports matched
+all 4,865 pre-change samples byte for byte. Live and recorded points
+agreed at all five clock rates and after rewind. The landing camera at
+1.035° E, 0° N showed open water from 400 km and 10 km and a clear sea
+horizon at 1.8 m. No meteor geometry appeared in those views.
 
 ## Phase 7 — Give the wake a lifetime
 

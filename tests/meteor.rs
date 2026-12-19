@@ -18,6 +18,8 @@ fn fixed_exposure_layers_and_sphere_crossing() {
             .success()
     );
     let dir = root.join("target/meteor");
+    let reference = fs::read_to_string(dir.join("optical.csv")).unwrap();
+    let optical_fields: Vec<_> = reference.lines().nth(1).unwrap().split(',').collect();
     let read = |name: &str, elapsed: f64| {
         let csv = fs::read_to_string(dir.join(format!("{name}.csv"))).unwrap();
         let fields: Vec<_> = csv.lines().nth(1).unwrap().split(',').collect();
@@ -28,6 +30,13 @@ fn fixed_exposure_layers_and_sphere_crossing() {
         assert!((number(1) - 827_506_800. - number(0)).abs() < 3e-7);
         assert!((number(9) - 42_f64.to_radians()).abs() < 1e-7);
         assert_eq!(&fields[25..28], &["0", "Reinhard", "false"]);
+        if name.starts_with("optical") {
+            // Earth-fixed velocity, density and shock geometry must be
+            // bit-identical across all camera poses and isolated passes.
+            assert_eq!(&fields[29..36], &optical_fields[29..36]);
+            assert_eq!(number(33), 1.);
+            assert!(number(34) > 0. && number(35) > 0.);
+        }
         let image = image::open(dir.join(format!("{name}.png")))
             .unwrap()
             .to_rgb8();
@@ -51,23 +60,45 @@ fn fixed_exposure_layers_and_sphere_crossing() {
         read(&format!("optical-{angle}"), 6.65625);
         read(&format!("optical-{angle}-natural"), 6.65625);
     }
-    // The projected center is near (751,475). Test well inside the disk
-    // to exclude differences in MSAA coverage at the faceted silhouette.
+    // The near flank now emits in front of the rock. At disk center
+    // it should brighten the rock without hiding the surface.
     let center = |im: &image::RgbImage| im.get_pixel(751, 475).0;
-    assert_eq!(center(&gas), [0; 3]);
     assert_eq!(center(&wake), [0; 3]);
-    assert_eq!(center(&optical), center(&rock));
+    assert!(center(&gas)[0] > 0 && center(&gas)[0] < center(&rock)[0]);
+    assert!(center(&optical)[0] > center(&rock)[0]);
     assert!(center(&entry)[0] > 60);
     assert!(center(&read("entry-natural", 0.))[0] < 10);
     assert!(center(&late)[0] > 140);
     assert!(center(&read("20s-natural", 20.))[0] > 140);
     // Motion projects down and right. Require a bright upstream region
-    // even with bloom off, and no head light at the opposite point.
+    // and dim swept flanks. The smaller pressure-peak body puts the
+    // leading edge closer to the center than at the optical peak.
     assert!(gas.get_pixel(779, 503)[0] > 220);
     assert!(optical.get_pixel(779, 503)[0] > 220);
-    assert!(peak.get_pixel(779, 503)[0] > 170);
-    assert_eq!(gas.get_pixel(723, 447).0, [0; 3]);
+    assert!(peak.get_pixel(771, 495)[0] > 220);
+    assert!(gas.get_pixel(723, 447)[0] < 60);
     assert_eq!(wake.get_pixel(779, 503).0, [0; 3]);
+    let oblique = read("optical-oblique-gas", 6.65625);
+    assert!(oblique.get_pixel(730, 495)[0] > 220);
+    assert!(oblique.get_pixel(685, 450)[0] < 120);
+    // A 2-degree view into the nose must retain a bright disk, not a
+    // line. From directly behind, the opaque rock hides the whole core.
+    let axial = read("optical-axial-gas", 6.65625);
+    let rear = read("optical-downstream-gas", 6.65625);
+    for x in 625..655 {
+        for y in 385..415 {
+            assert!(axial.get_pixel(x, y)[0] > 220);
+            assert_eq!(rear.get_pixel(x, y).0, [0; 3]);
+        }
+    }
+    // Probe outside the roughly 32-pixel rock radius on all sides.
+    for (x, y) in [(600, 400), (680, 400), (640, 360), (640, 440)] {
+        assert!(axial.get_pixel(x, y)[0] > 170);
+        assert!(rear.get_pixel(x, y)[0] > 170);
+    }
+    for (name, t) in [("entry-gas", 0.), ("20s-gas", 20.)] {
+        assert!(read(name, t).as_raw().iter().all(|&v| v == 0));
+    }
     // Compare column maxima along the undulating ribbon. A 10-code
     // margin is larger than rounding noise but allows sampling variation.
     let column = |x| (0..800).map(|y| wake.get_pixel(x, y)[0]).max().unwrap();
@@ -88,7 +119,7 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     let (signal, sum) = probe("optical-gas");
     let (double_signal, double_sum) = probe("optical-gas-2x");
     assert!(signal > 1. && sum > 0.);
-    // 1% allows half-float rounding, including subnormal values in the halo.
+    // 1% allows half-float rounding over the additive layers.
     for ratio in [double_signal / signal, double_sum / sum] {
         assert!((ratio / 2. - 1.).abs() < 0.01, "GPU power ratio {ratio}");
     }

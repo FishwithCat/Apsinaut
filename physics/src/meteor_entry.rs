@@ -52,6 +52,8 @@ pub struct Sample {
     pub elapsed_s: f64,
     pub height_m: f64,
     pub earth_relative_speed_m_s: f64,
+    /// Body velocity relative to co-rotating air, in J2000 axes (m/s).
+    pub air_relative_velocity_m_s: DVec3,
     pub airspeed_m_s: f64,
     pub density_kg_m3: f64,
     pub dynamic_pressure_pa: f64,
@@ -246,6 +248,7 @@ impl Flight {
             elapsed_s: self.elapsed_s,
             height_m: self.height_m(),
             earth_relative_speed_m_s: self.particle.velocity_m_s.distance(earth.velocity_m_s),
+            air_relative_velocity_m_s: flow.velocity_m_s,
             airspeed_m_s: flow.velocity_m_s.length(),
             density_kg_m3: flow.density_kg_m3,
             dynamic_pressure_pa: 0.5 * flow.density_kg_m3 * flow.velocity_m_s.length_squared(),
