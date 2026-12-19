@@ -96,9 +96,13 @@ impl Sequence {
                     0 => *orbit = Orbit::from_degrees(23., 19., 14_800_000.),
                     1..=3 => {
                         let altitude = [400_000., 2_000., EYE_M][view - 1];
-                        *orbit = Orbit::from_degrees(110.95113, 19.60392, altitude);
-                        orbit.heading = 90_f32.to_radians();
-                        orbit.tilt = 88_f32.to_radians();
+                        *orbit = Orbit::approach(
+                            110.95113,
+                            19.60392,
+                            altitude,
+                            90_f32.to_radians(),
+                            88_f32.to_radians(),
+                        );
                     }
                     _ => *orbit = ascent(0.),
                 }

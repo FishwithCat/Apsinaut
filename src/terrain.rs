@@ -52,7 +52,7 @@ pub trait Terrain: Default + Send + Sync + 'static {
         per_altitude: 0.034,
         per_distance: 0.08,
     };
-    /// Raise the free camera's reference pitch on steep approaches.
+    /// Raise the automatic landing camera's pitch on steep approaches.
     const FOLLOW_SLOPE: bool = false;
     fn prepare(&mut self, center: DVec3, zoom: f64, delta: f64, state: &mut SurfaceState);
     fn deactivate(&mut self) {}
@@ -100,7 +100,7 @@ impl<M: Material> Default for TerrainView<M> {
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w> {
     body: Res<'w, Body>,
-    orbit: Res<'w, Orbit>,
+    orbit: ResMut<'w, Orbit>,
     time: Res<'w, Time>,
     light: Res<'w, Lighting>,
     surface: ResMut<'w, SurfaceState>,
@@ -130,7 +130,7 @@ fn select_detail<T: Terrain>(
     }
     // Decode each globe on first visit. Only the active one owns drawn patches.
     let (planet, field) = data.get_or_insert_with(|| (lod::Planet::load::<T>(*body), T::default()));
-    let orbit = &scene.orbit;
+    let orbit = &mut scene.orbit;
     let (camera, projection, transform) = &mut *camera;
     let Projection::Perspective(lens) = &**projection else {
         return;
@@ -151,12 +151,15 @@ fn select_detail<T: Terrain>(
     let revision = field.revision();
     if T::FOLLOW_SLOPE
         && (orbit.is_changed() || state.previous.is_none_or(|(_, old)| old != revision))
-    {
-        transform.rotation = orbit.slope_rotation(body, |point, distance| {
+        && let Some(tilt) = orbit.slope_tilt(body, |point, distance| {
             field
                 .elevation(point, distance, T::REFINEMENT.spacing_m(zoom, distance))
                 .0
-        });
+        })
+        && tilt != orbit.tilt
+    {
+        orbit.tilt = tilt;
+        transform.rotation = orbit.transform(body).rotation;
     }
     let view = lod::View {
         center,

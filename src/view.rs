@@ -73,8 +73,12 @@ pub struct Orbit {
     lon: f64,
     lat: f64,
     pub altitude_m: f64,
+    /// Current bearing clockwise from north and tilt from nadir, in radians.
     pub heading: f32,
     pub tilt: f32,
+    /// Uncorrected pitch for automatic terrain following. Manual input keeps
+    /// the displayed tilt, including any lift already applied on a slope.
+    approach_tilt: Option<f32>,
     /// Optional body-fixed camera orientation for prescribed camera paths.
     pub orientation: Option<Quat>,
 }
@@ -89,15 +93,36 @@ impl Orbit {
     }
 
     pub(crate) fn from_degrees(lon: f64, lat: f64, altitude_m: f64) -> Self {
+        Self::approach(
+            lon,
+            lat,
+            altitude_m,
+            46_f32.to_radians(),
+            Self::DEFAULT_TILT,
+        )
+    }
+
+    /// Sample the automatic camera path at a given height. Longitude and
+    /// latitude are in degrees, final bearing and tilt in radians.
+    pub(crate) fn approach(lon: f64, lat: f64, altitude_m: f64, heading: f32, tilt: f32) -> Self {
+        let k = ((300_000. / altitude_m).ln() / (300_000_f64 / 60.).ln()).clamp(0., 1.);
+        let blend = (k * k * (3. - 2. * k)) as f32;
+        let tilt = tilt * blend;
         Self {
             lon: lon.to_radians(),
             lat: lat.to_radians(),
             altitude_m,
-            heading: 46_f32.to_radians(),
-            tilt: Self::DEFAULT_TILT,
+            heading: heading * blend,
+            tilt,
+            approach_tilt: Some(tilt),
             orientation: None,
         }
     }
+
+    pub(crate) fn take_control(&mut self) {
+        self.approach_tilt = None;
+    }
+
     pub(crate) fn eye_m(&self, body: &Body) -> DVec3 {
         body.position_m(self.lon, self.lat, self.altitude_m)
     }
@@ -110,14 +135,13 @@ impl Orbit {
         body.position_m(self.lon, self.lat, 0.)
     }
 
-    /// Elevation angles above the local horizontal, sampled along the
-    /// actual bearing. Pitch input remains relative to this horizon. A
-    /// prescribed camera or an orbital view always keeps its exact pose.
-    pub fn slope_rotation(&self, body: &Body, height_m: impl Fn(DVec3, f64) -> f64) -> Quat {
-        let mut camera = self.transform(body);
+    /// Sample the skyline along the current bearing during automatic descent.
+    pub fn slope_tilt(&self, body: &Body, height_m: impl Fn(DVec3, f64) -> f64) -> Option<f32> {
+        let base = self.approach_tilt?;
         if self.orientation.is_some() || self.altitude_m >= 1000. {
-            return camera.rotation;
+            return None;
         }
+        let camera = self.transform(body);
         let center = self.subpoint_m(body);
         let up = center.normalize();
         let forward = up.cross(camera.right().as_dvec3()).normalize();
@@ -129,15 +153,11 @@ impl Orbit {
             grade = grade.max(rise / distance);
         }
         let blend = 1. - crate::terrain::smooth(100., 1000., self.altitude_m);
-        // Keep both manual pitch limits reachable, even facing a cliff.
-        let manual = (self.tilt / Self::DEFAULT_TILT)
-            .min((Self::MAX_TILT - self.tilt) / (Self::MAX_TILT - Self::DEFAULT_TILT));
         let lift = ((grade.atan() * blend) as f32).min(Self::MAX_TILT - Self::DEFAULT_TILT);
-        camera.rotate_local_x(lift * manual);
-        camera.rotation
+        Some((base + lift).min(Self::MAX_TILT))
     }
 
-    fn transform(&self, body: &Body) -> Transform {
+    pub(crate) fn transform(&self, body: &Body) -> Transform {
         let eye = body.render_position(self.eye_m(body));
         if let Some(rotation) = self.orientation {
             return Transform::from_translation(eye).with_rotation(rotation);
@@ -148,13 +168,12 @@ impl Orbit {
             self.lat.cos() as f32,
             (-self.lon.cos() * self.lat.sin()) as f32,
         );
-        let mut camera = Transform::from_translation(eye).looking_at(Vec3::ZERO, north);
-        // Ease from a north-up map to a low oblique view. At ground level
-        // the horizon gives a useful view even on a broad, flat triangle.
-        let k = ((300_000. / self.altitude_m).ln() / (300_000_f64 / 60.).ln()).clamp(0., 1.);
-        let tilt = (k * k * (3. - 2. * k)) as f32;
-        camera.rotate_local_z(-self.heading * tilt);
-        camera.rotate_local_x(self.tilt * tilt);
+        // Build the local frame from the surface normal so changing height
+        // cannot change the rotation through f32 rounding of the eye position.
+        let up = body.render_position(self.subpoint_m(body));
+        let mut camera = Transform::from_translation(eye).looking_to(-up, north);
+        camera.rotate_local_z(-self.heading);
+        camera.rotate_local_x(self.tilt);
         camera
     }
 }
@@ -293,6 +312,7 @@ pub fn navigate(
     }
     let zoom = input.zoom_factor();
     if zoom != 1. {
+        orbit.take_control();
         let (minimum, limit) = if body.is_star() {
             (0.5 * body.radius_m, 12. * body.radius_m)
         } else {
@@ -352,21 +372,24 @@ mod tests {
     #[test]
     fn slope_following_keeps_manual_limits_and_prescribed_poses() {
         let body = crate::moon::BODY;
-        let mut orbit = Orbit::from_degrees(-20.08, 9.62, 1.8);
+        let mut orbit = Orbit::from_degrees(-20.08, 9.62, crate::landing::EYE_M);
         let uphill = |_: DVec3, distance: f64| distance * 0.6;
-        let base = orbit.transform(&body).rotation;
-        assert_eq!(orbit.slope_rotation(&body, |_, _| 0.), base);
+        assert_eq!(orbit.slope_tilt(&body, |_, _| 0.), Some(orbit.tilt));
+        orbit.tilt = orbit.slope_tilt(&body, uphill).unwrap();
+        let rotation = orbit.transform(&body).rotation;
         let up = orbit.subpoint_m(&body).normalize().as_vec3();
-        assert!((orbit.slope_rotation(&body, uphill) * Vec3::NEG_Z).dot(up) > 0.);
+        assert!((rotation * Vec3::NEG_Z).dot(up) > 0.);
+        // Re-sampling the same slope must not accumulate pitch.
+        assert_eq!(orbit.slope_tilt(&body, uphill), Some(orbit.tilt));
+        orbit.take_control();
         for tilt in [0., Orbit::MAX_TILT] {
             orbit.tilt = tilt;
-            assert_eq!(
-                orbit.slope_rotation(&body, uphill),
-                orbit.transform(&body).rotation
-            );
+            assert_eq!(orbit.slope_tilt(&body, |_, _| unreachable!()), None);
         }
-        orbit.orientation = Some(base);
-        assert_eq!(orbit.slope_rotation(&body, |_, _| unreachable!()), base);
+
+        let mut prescribed = Orbit::from_degrees(-20.08, 9.62, 1.8);
+        prescribed.orientation = Some(rotation);
+        assert_eq!(prescribed.slope_tilt(&body, |_, _| unreachable!()), None);
     }
 
     #[test]

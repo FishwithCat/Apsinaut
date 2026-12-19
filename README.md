@@ -10,9 +10,12 @@ Earth time, most of the near side of the Moon is dark. Press **L** to
 illuminate the terrain.
 For a view of the [Milky Way](#seeing-the-milky-way), start on June 18, 2026 at 01:00 UTC.
 
-Drag with the left mouse button to orbit and scroll to zoom. On Earth
-and the Moon, right-click to land or press **G** to descend at the current subpoint.
-Press **R** to reset the current view. The view tilts toward the horizon below 300 km.
+Drag with the left mouse button to orbit. Scrolling changes altitude while
+keeping the current camera direction. On Earth and the Moon, use the arrow
+keys to turn and tilt. Right-click to land or press **G** to descend at the
+current subpoint. Automatic descent tilts the view toward the horizon below
+300 km. Scroll at any point to take over at the displayed angle.
+Press **R** to reset the current view.
 Use `cargo run -- --meteor` for the [entry camera](#meteoroid-entry) or run the [ascent captures](#wenchang-ascent).
 
 ![The Moon, Earth and Sun at the initial camera pose](docs/system.png)
@@ -76,7 +79,7 @@ procedural. The window title identifies the layers at the subpoint.
 Ground contact uses the displaced triangles. This demonstration cannot
 establish the safety of a real landing site.
 
-On steep lunar approaches below 1 km the camera gradually pitches up
+During automatic lunar descent below 1 km the camera pitches up on steep slopes
 to keep the skyline in view. It samples the slope 8–1,024 m ahead along
 the viewing direction. The arrow keys still control heading and pitch.
 For a gentler landing on the crater floor, try
@@ -1017,6 +1020,13 @@ sides of the 650 km batching transition. Landing tests measure radial
 clearance using the uploaded vertex values and camera offset.
 
 ### Interactive zoom check
+
+The camera tests scroll from the Earth and Moon home views to 1.8 m and
+back out with a manually tilted view. The rotation stays identical at each
+step. At Everest (86.925° E, 27.9881° N), scrolling halfway through descent
+keeps the intermediate angle. Pressing **G** again restores the transition
+from 400 km to touchdown. At Copernicus (20.08° W, 9.62° N), scrolling up
+from touchdown retains the view above the slope.
 
 A development build on an Apple M4 used a 1280 × 800 viewport and a 42°
 vertical field of view. After loading the terrain at 23° E, 19° N, a

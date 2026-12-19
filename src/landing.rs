@@ -117,6 +117,7 @@ fn drive(
     let pitch = axis(KeyCode::ArrowUp, KeyCode::ArrowDown);
     if yaw != 0 || pitch != 0 {
         let step = time.delta_secs() * 70_f32.to_radians();
+        orbit.take_control();
         orbit.heading += yaw as f32 * step;
         orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., Orbit::MAX_TILT);
         *approach = Approach::Idle;
@@ -259,6 +260,117 @@ mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();
+    }
+
+    fn scroll(app: &mut App, unit: bevy::input::mouse::MouseScrollUnit, delta: f32) {
+        let mut wheel = app.world_mut().resource_mut::<AccumulatedMouseScroll>();
+        wheel.unit = unit;
+        wheel.delta.y = delta;
+        app.update();
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta = Vec2::ZERO;
+    }
+
+    #[test]
+    fn manual_zoom_preserves_nadir_and_user_angles_across_the_entire_descent() {
+        use bevy::input::mouse::MouseScrollUnit::{Line, Pixel};
+
+        for body in [crate::earth::BODY, crate::moon::BODY] {
+            let (mut app, camera) = interactive(body, None);
+            let rotation = |app: &App| app.world().get::<Transform>(camera).unwrap().rotation;
+            app.update();
+            let nadir = rotation(&app);
+            scroll(&mut app, Line, 200.);
+            // Both height limits are exact clamps. At a fixed subpoint the
+            // rotation has no height-dependent inputs, so require exact equality.
+            assert_eq!(app.world().resource::<Orbit>().altitude_m, EYE_M);
+            assert_eq!(rotation(&app), nadir);
+            press(&mut app, KeyCode::ArrowUp);
+            press(&mut app, KeyCode::ArrowRight);
+            let oblique = rotation(&app);
+            assert_ne!(oblique, nadir);
+            for delta in [-3500., -6000., 3000., 6500.] {
+                scroll(&mut app, Pixel, delta);
+                assert_eq!(rotation(&app), oblique);
+            }
+            assert_eq!(app.world().resource::<Orbit>().altitude_m, EYE_M);
+        }
+    }
+
+    #[test]
+    fn scrolling_away_from_copernicus_keeps_the_slope_adjusted_view() {
+        use crate::{
+            moon::{BODY, Lola},
+            terrain::Terrain,
+        };
+        use bevy::input::mouse::MouseScrollUnit::Line;
+
+        let (mut app, camera) = interactive(BODY, None);
+        let field = Lola::default();
+        let mut orbit = Orbit::from_degrees(-20.08, 9.62, EYE_M);
+        let tilt = orbit
+            .slope_tilt(&BODY, |point, distance| {
+                field
+                    .elevation(point, distance, Lola::REFINEMENT.spacing_m(EYE_M, distance))
+                    .0
+            })
+            .unwrap();
+        assert!(tilt > orbit.tilt);
+        orbit.tilt = tilt;
+        app.insert_resource(orbit);
+        app.update();
+        let rotation = app.world().get::<Transform>(camera).unwrap().rotation;
+
+        scroll(&mut app, Line, -20.);
+        let orbit = app.world().resource::<Orbit>();
+        assert!(orbit.altitude_m > EYE_M && orbit.altitude_m < 1000.);
+        // A terrain update in the slope-following range must leave the
+        // displayed angle untouched, even if the sampled skyline changes.
+        assert_eq!(orbit.slope_tilt(&BODY, |_, _| unreachable!()), None);
+        assert_eq!(
+            app.world().get::<Transform>(camera).unwrap().rotation,
+            rotation
+        );
+    }
+
+    #[test]
+    fn wheel_interrupts_at_the_displayed_angle_and_g_restarts_the_transition() {
+        use bevy::input::mouse::MouseScrollUnit::Line;
+
+        let target = Destination::parse(&["86.925".into(), "27.9881".into()]).unwrap();
+        let (mut app, camera) = interactive(crate::earth::BODY, Some(target));
+        let rotation = |app: &App| app.world().get::<Transform>(camera).unwrap().rotation;
+        app.update();
+        let nadir = rotation(&app);
+        // The test clock advances in exact quarter seconds.
+        for _ in 0..32 {
+            app.update();
+        }
+        let midway = rotation(&app);
+        let orbit = app.world().resource::<Orbit>();
+        assert!(orbit.heading > 0. && orbit.heading < 46_f32.to_radians());
+        assert!(orbit.tilt > 0. && orbit.tilt < 82_f32.to_radians());
+        assert_ne!(midway, nadir);
+        scroll(&mut app, Line, 200.);
+        app.update();
+        assert!(matches!(app.world().resource::<Approach>(), Approach::Idle));
+        assert_eq!(app.world().resource::<Orbit>().altitude_m, EYE_M);
+        assert_eq!(rotation(&app), midway);
+
+        press(&mut app, KeyCode::KeyG);
+        assert_eq!(rotation(&app), nadir);
+        for _ in 0..64 {
+            app.update();
+        }
+        let orbit = app.world().resource::<Orbit>();
+        // At touchdown the blend is exactly one, preserving both target angles.
+        assert_eq!(orbit.altitude_m, EYE_M);
+        assert_eq!(orbit.heading, 46_f32.to_radians());
+        assert_eq!(orbit.tilt, 82_f32.to_radians());
+        let landed = rotation(&app);
+        scroll(&mut app, Line, -200.);
+        assert_eq!(rotation(&app), landed);
     }
 
     #[test]
