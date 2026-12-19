@@ -127,6 +127,8 @@ fn controls(
     {
         let elapsed = entry.time(0.);
         clock.retime(0., -elapsed, toggle_pause);
+    } else if clock.entry().is_some() && keys.just_pressed(KeyCode::KeyI) {
+        clock.replay_impact();
     } else if toggle_pause || jumps != 0 {
         let interval = if clock.entry().is_some() { 1. } else { 3600. };
         clock.retime(

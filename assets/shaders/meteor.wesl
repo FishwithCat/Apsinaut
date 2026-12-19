@@ -5,31 +5,23 @@ import bevy_pbr::render::{
 
 // Camera-relative center and radius in Earth radii.
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> head: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> axis: vec4<f32>; // upstream, mesh (rock 0, marker 1)
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> axis: vec4<f32>; // upstream, shock visibility
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> surface: vec4<f32>; // RGB exitance, show rock
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> sun: vec4<f32>; // direct light, studio fill
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> shape: vec4<f32>; // marker, shock visibility
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
     let v = decompress_vertex(input, input.instance_index);
     var out: VertexOutput;
-    var p = head.xyz + head.w * v.position;
-    out.uv = v.uv;
-    let nose = axis.xyz;
-    if axis.w == 1.0 {
-        if shape.x == 0.0 {
-            out.position = vec4(0.0, 0.0, -1.0, 1.0);
-            return out;
-        }
-        let back = -nose;
-        let lateral = cross(back, normalize(head.xyz));
-        var across = vec3(1.0,0.0,0.0);
-        if length(lateral) > 1e-6 { across = normalize(lateral); }
-        let uv = 2.0 * v.position.xy;
-        p = head.xyz + head.w * (back*uv.x + across*uv.y);
-        out.uv = uv;
+    @if(VERTEX_COLORS) {
+        // Splash triangles are already relative to the camera.
+        out.position = view.clip_from_view * vec4((view.view_from_world * vec4(v.position,0.0)).xyz,1.0);
+        out.color = v.color;
+        return out;
     }
+    let p = head.xyz + head.w * v.position;
+    @if(VERTEX_UVS_A)
+    out.uv = v.uv;
     out.position = view.clip_from_view * vec4((view.view_from_world * vec4(p,0.0)).xyz,1.0);
     out.world_position = vec4(p,1.0);
     @if(VERTEX_NORMALS)
@@ -39,8 +31,11 @@ fn vertex(input: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    if axis.w == 0.0 {
-        if shape.x > 0.0 { discard; }
+    @if(VERTEX_COLORS) {
+        let illumination = max(sun.w, length(sun.xyz));
+        return vec4(in.color.rgb * mix(vec3(0.002,0.004,0.009),vec3(1.0),illumination),1.0);
+    }
+    @if(VERTEX_NORMALS) {
         // Retain opaque depth even in the isolated gas and wake passes.
         let n = normalize(in.world_normal);
         let diffuse = max(0.0, dot(n, sun.xyz));
@@ -52,13 +47,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let hot = windward * windward;
         let heated = vec3(0.11,0.018,0.009) + vec3(2.7,0.91,0.28) * hot;
         let residual = vec3(0.85,0.58,0.40) * (0.8 + 0.4 * mineral);
-        let glow = mix(residual, heated, shape.y);
+        let glow = mix(residual, heated, axis.w);
         return vec4(surface.w * (rock + surface.rgb * glow), 1.0);
     }
-
-    // Terrain depth still occludes the lower arc of the crossing marker.
-    let r = length(in.uv);
-    let arc = 1.0-smoothstep(0.045,0.15,abs(r-1.55));
-    let center = 1.0-smoothstep(0.14,0.23,r);
-    return vec4(vec3(0.3,5.0,8.0)*(arc+center),0.0);
 }

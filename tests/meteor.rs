@@ -44,17 +44,30 @@ fn two_temperature_surface_fades_in_shadow() {
     // After 0.4 s the plume has grown by more than one projected diameter.
     assert!(leftmost("growth") + 65 < after);
     let center_red = |name: &str| {
+        let (x, y) = if name.starts_with("late") {
+            (640, 508)
+        } else {
+            (751, 475)
+        };
         image::open(dir.join(format!("{name}.png")))
             .unwrap()
             .to_rgb8()
-            .get_pixel(751, 475)[0]
+            .get_pixel(x, y)[0]
     };
     // Same dark-side center probe as the control. Allow 10 sRGB codes
     // for the background and require the earlier glow to exceed half scale.
     assert!(center_red("12s-natural") > 128);
     assert!(center_red("20s-natural") < 10);
     assert!(center_red("late-natural") < 10);
+    assert!(center_red("late") > 50);
     assert!(center_red("20s") > 50); // The studio key still lights the rock.
+    // The cooler, heavier remnant still launches a well-lit plume. Allow
+    // 10 µs for the same solver endpoint margin used by the control.
+    let csv = fs::read_to_string(dir.join("impact.csv")).unwrap();
+    let contact: Vec<_> = csv.lines().nth(1).unwrap().split(',').collect();
+    assert!((contact[0].parse::<f64>().unwrap() - 34.995323618).abs() < 1e-5);
+    let splash = image::open(dir.join("splash.png")).unwrap().to_rgb8();
+    assert!(splash.pixels().filter(|p| p[0] > 180 && p[2] > 190).count() > 2000);
     let summary = fs::read_to_string(dir.join("cooling.csv")).unwrap();
     let mut rows = summary.lines().skip(1);
     for (source, expected) in [("gas", 26.4140625), ("surface", 14.0859375)] {
@@ -68,7 +81,7 @@ fn two_temperature_surface_fades_in_shadow() {
 
 #[test]
 #[ignore = "requires a graphics adapter with Bevy render support"]
-fn fixed_exposure_layers_and_sphere_crossing() {
+fn fixed_exposure_layers_and_splashdown() {
     let dir = capture("meteor", &[]);
     let reference = fs::read_to_string(dir.join("optical.csv")).unwrap();
     let optical_fields: Vec<_> = reference.lines().nth(1).unwrap().split(',').collect();
@@ -82,6 +95,10 @@ fn fixed_exposure_layers_and_sphere_crossing() {
         assert!((number(1) - 827_506_800. - number(0)).abs() < 3e-7);
         assert!((number(9) - 42_f64.to_radians()).abs() < 1e-7);
         assert_eq!(&fields[25..28], &["0", "Reinhard", "false"]);
+        // The accepted flight series ends at the center crossing. Compare
+        // both time columns against the same 10 µs endpoint budget.
+        assert!((number(42) - elapsed.min(37.995125592)).abs() < 1e-5);
+        assert!((number(43) - (elapsed - 37.993361953)).abs() < 1e-5);
         if name.starts_with("optical") {
             // Flow, shock and wake history must be bit-identical across
             // all camera poses and isolated passes.
@@ -144,7 +161,7 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     assert!(center(&optical)[0] > center(&rock)[0]);
     assert!(center(&entry)[0] > 60);
     assert!(center(&read("entry-natural", 0.))[0] < 10);
-    assert!(center(&late)[0] > 140);
+    assert!(late.get_pixel(640, 523)[0] > 140);
     assert!(center(&read("20s-natural", 20.))[0] > 140);
     // Motion projects down and right. Require a bright upstream region
     // and dim swept flanks. The smaller pressure-peak body puts the
@@ -236,14 +253,68 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     }
     // Leave at least 30 of 255 display codes between the three instants.
     assert!(codes.windows(2).all(|pair| pair[1] - pair[0] > 30.));
-    // Only the upper half of the cyan endpoint ring clears the sea.
-    let arc = |y| {
-        image::imageops::crop_imm(&last, 715, y, 72, 30)
+    // In the leveled approach pose the rock spans roughly 30 px. Count
+    // amber pixels in a generous box to allow for rounding and partial
+    // immersion. Only part of the disk should survive the center crossing.
+    let amber = |im: &image::RgbImage| {
+        image::imageops::crop_imm(im, 600, 480, 100, 90)
             .to_image()
             .pixels()
-            .filter(|p| p[1] > 220 && p[2] > 220)
+            .filter(|p| p[0] > 140 && p[0].saturating_sub(p[1]) > 20)
             .count()
     };
-    assert!(arc(444) > 140);
-    assert_eq!(arc(478), 0);
+    let contact_s = 37.993361953;
+    let impact = read("impact", contact_s);
+    let strike = read("strike", contact_s + 0.065);
+    assert!(amber(&impact) > 600);
+    assert!(amber(&last) > 200 && amber(&last) < amber(&impact));
+    assert_eq!(amber(&strike), 0);
+
+    // Pale foam clears the muted sea by > 30 sRGB codes. Require broad
+    // coverage above the waterline first and in the outer wave later,
+    // leaving margin for edge rasterization on different adapters.
+    let foam = |im: &image::RgbImage, x, y, w, h| {
+        image::imageops::crop_imm(im, x, y, w, h)
+            .to_image()
+            .pixels()
+            .filter(|p| p[0] > 150 && p[1] > 180 && p[2] > 180)
+            .count()
+    };
+    assert_eq!(foam(&impact, 150, 180, 980, 520), 0);
+    assert!(foam(&strike, 490, 200, 300, 390) > 1500);
+    for (name, age) in [("crown", 0.35), ("splash", 0.74)] {
+        let im = read(name, contact_s + age);
+        assert!(foam(&im, 150, 180, 980, 210) > 2000);
+    }
+    let ripples = read("ripples", contact_s + 2.5);
+    assert_eq!(foam(&ripples, 150, 180, 980, 210), 0);
+    // Check actual size in the north-up camera. Its 16 m vertical
+    // span gives 50 px/m at sea level. The five meter bars begin at
+    // x=50. Allow a two-pixel edge for MSAA and the 5 mm bar lift.
+    let scaled = read("ripples-scale", contact_s + 2.5);
+    for x in 52..298 {
+        let segment = (x - 50) / 50;
+        if (2..48).contains(&((x - 50) % 50)) {
+            let red = scaled.get_pixel(x, 745)[0];
+            assert!(if segment % 2 == 0 {
+                red > 210
+            } else {
+                red < 40
+            });
+        }
+    }
+    // Opposite corners of the two dodecagons expose different pieces
+    // of foam. Look along the same east-west diameter in both captures.
+    // Allow 8 px for the width of the foam and its small elevation.
+    for (im, outer_m, inner_m) in [
+        (read("fall-scale", contact_s + 1.42), 7.568, 4.438),
+        (scaled, 10.947, 7.817),
+    ] {
+        for x in [640. + outer_m * 25., 640. - inner_m * 25.] {
+            assert!(foam(&im, x as u32 - 8, 398, 17, 5) > 8);
+        }
+    }
+    for (name, age) in [("settled", 5.), ("splash-natural", 0.74)] {
+        assert_eq!(foam(&read(name, contact_s + age), 0, 180, 1280, 620), 0);
+    }
 }

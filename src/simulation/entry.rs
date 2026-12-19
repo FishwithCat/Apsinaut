@@ -26,6 +26,9 @@ pub struct DisplayPoint {
     pub event: Option<Event>,
 }
 
+/// Seconds of surface motion after first contact in the open-ocean scene.
+pub const SPLASH_S: f64 = 5.;
+
 struct Record {
     frame: Frame,
     position_m: DVec3,
@@ -134,6 +137,39 @@ impl Timeline {
         self.records.last().unwrap().frame.sample.elapsed_s
     }
 
+    /// First contact of the finite remnant with the co-rotating, zero-height
+    /// sea at the equatorial entry site. Keep the center crossing and all
+    /// accepted atmospheric samples intact for the headless comparisons.
+    pub fn impact(&self) -> Option<DisplayPoint> {
+        if self.records.last()?.frame.sample.event != Some(Event::SphereCrossing) {
+            return None;
+        }
+        let clearance = |r: &Record| r.frame.sample.height_m - r.frame.sample.radius_m;
+        // Both entry presets descend monotonically. Solve on the same
+        // piecewise linear height and radius curves that the camera sees.
+        let i = self.records.partition_point(|r| clearance(r) > 0.);
+        let (a, b) = (&self.records[i - 1], &self.records[i]);
+        let f = clearance(a) / (clearance(a) - clearance(b));
+        let start = a.frame.sample.elapsed_s;
+        Some(Self::interpolate(
+            a,
+            b,
+            f,
+            start + f * (b.frame.sample.elapsed_s - start),
+        ))
+    }
+
+    pub fn splash(&self, seconds: f64) -> Option<(DisplayPoint, f64)> {
+        let contact = self.impact()?;
+        let age = seconds - contact.elapsed_s;
+        (0.0..SPLASH_S).contains(&age).then_some((contact, age))
+    }
+
+    fn end_s(&self) -> f64 {
+        self.impact()
+            .map_or(self.last_s(), |p| p.elapsed_s + SPLASH_S)
+    }
+
     pub fn time(&self, fraction: f64) -> f64 {
         // A fast tick can overshoot the endpoint. Hold the last sample
         // for the remainder of that tick without stretching the flight.
@@ -178,7 +214,7 @@ impl Timeline {
                 Record::append(&mut self.records, frame);
             }
         }
-        self.current_s = seconds.min(self.last_s());
+        self.current_s = seconds.min(self.end_s());
     }
 
     // A tick can span many RK steps. Locate adjacent samples by time, also
@@ -196,8 +232,15 @@ impl Timeline {
     }
 
     pub(super) fn system(&self, fraction: f64) -> SolarSystem {
-        let (a, b, f) = self.bracket(self.time(fraction));
-        a.frame.system.interpolate(&b.frame.system, f)
+        let seconds = self.time(fraction);
+        let (a, b, f) = self.bracket(seconds);
+        let mut system = a.frame.system.interpolate(&b.frame.system, f);
+        // The planet clock continues while the flight telemetry stays at
+        // the final accepted sample. Always start from the same epoch on seek.
+        if seconds > self.last_s() {
+            system.advance(seconds - self.last_s());
+        }
+        system
     }
 
     pub fn point(&self, seconds: f64) -> DisplayPoint {
@@ -374,9 +417,38 @@ mod tests {
             clock.retime(0., 9.375 - (t - 2.001), true);
             check(&clock, 9.375);
             clock.retime(1., 60., false);
-            check(&clock, reference.last_s());
+            check(&clock, reference.end_s());
             clock.retime(1., -100., false);
             check(&clock, 0.);
+        }
+    }
+
+    #[test]
+    fn water_contact_precedes_center_crossing_and_survives_live_rewind() {
+        for model in [ThermalModel::Ablation, ThermalModel::TwoTemperature] {
+            let reference = Timeline::new(false, model);
+            let hit = reference.impact().unwrap();
+            let t = hit.elapsed_s;
+            // The fractional crossing lies in the final accepted interval.
+            assert!(t < reference.last_s() && reference.last_s() - t < STEP_S);
+            // 1 µm covers chord curvature and Earth-radius subtraction over
+            // the sub-meter final interval. Time interpolation costs < 1 nm.
+            let surface = hit.position_m.normalize() * crate::earth::RADIUS_M;
+            assert!((hit.position_m.distance(surface) - hit.radius_m).abs() < 1e-6);
+            assert!((reference.point(t).height_m - hit.radius_m).abs() < 1e-9);
+            assert!(hit.air_relative_velocity_m_s.dot(surface) < 0.);
+            assert_eq!(reference.splash(t), Some((hit, 0.)));
+            assert!(reference.splash(t - 1e-6).is_none());
+            assert!(reference.splash(reference.end_s()).is_none());
+            let mut live = Timeline::new(true, model);
+            for _ in 0..2 {
+                live.seek(t + 0.5);
+                assert_eq!(live.splash(live.time(1.)), Some((hit, 0.5)));
+                // Two f64 epoch roundings near 8.3e8 s.
+                assert!((live.system(1.).seconds() - 827_506_800. - t - 0.5).abs() < 3e-7);
+                live.seek(t - 1.);
+                assert!(live.impact().is_none());
+            }
         }
     }
 
@@ -391,11 +463,11 @@ mod tests {
             let peak = timeline.capture_times()[1];
             let fraction = peak / (3600. / 64.);
             assert_eq!(timeline.time(0.5), 28.125); // Half a tick is exactly representable.
-            assert_eq!(timeline.time(0.75), timeline.last_s());
+            assert_eq!(timeline.time(0.8), timeline.end_s());
             let (a, _, _) = timeline.bracket(peak);
             assert_eq!(timeline.system(fraction), a.frame.system);
             assert!(timeline.advance(3600. / 64.));
-            assert_eq!(timeline.time(0.), timeline.last_s());
+            assert_eq!(timeline.time(0.), timeline.end_s());
         }
         assert_eq!(replay.system(0.), live.system(0.));
         for seconds in [5., 6.65625, 9., 9.375] {

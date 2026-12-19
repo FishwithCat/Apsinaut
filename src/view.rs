@@ -58,7 +58,7 @@ impl Material for Space {
     }
 }
 
-const FOV: f32 = 42_f32.to_radians();
+pub(crate) const FOV: f32 = 42_f32.to_radians();
 
 /// Sub-camera longitude and latitude in radians. Zoom is measured in meters
 /// above the reference sphere in orbit and above the local mesh near the ground.

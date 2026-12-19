@@ -247,6 +247,12 @@ cargo run -- --offline --meteor-live
 cargo run -- --offline --capture-meteor
 ```
 
+Press **I** in either interactive mode to play the last half second of
+approach and the five-second splashdown at 1×, even from pause. The camera
+levels out above the sea and holds on the impact. The title reports speed
+and kinetic energy relative to the rotating ocean. Pause with **P** and
+use **[** or **]** to revisit the splash.
+
 Both playback modes use the [faceted amber effect](doc/METEOR_REALISM_PLAN.md#amber-rendering).
 For a bright crest, a three-layer wake and a remnant that cools to darkness,
 run `cargo run -- --offline --meteor --two-temperature --bloom`.
@@ -297,8 +303,17 @@ In `light.csv`, `wake_w`
 is power deposited into the wake and `wake_emitted_w` tracks its release.
 
 `peak` still marks maximum dynamic pressure. `optical` marks maximum gas
-power. The cyan arc in `last` marks the reference-sphere crossing.
-It makes no claim about surface contact. The optional [breakup experiment](physics/examples/fragmentation.rs)
+power. Compare `impact` (first contact), `last` (center crossing),
+`strike`, `crown`, `splash`, `fall`, `ripples` and `settled` in `target/meteor`.
+Both presets strike open ocean near 1.04° E on the equator.
+The [splash](src/meteor/splash.rs) uses flat-shaded sheets, ballistic
+droplets and receding foam. The [contact and camera notes](doc/PLAN.md#ocean-impact)
+describe the sea-level assumption and the limits of the water model.
+Use `impact-scale.png`, `fall-scale.png` and `ripples-scale.png` to
+[check the ripple diameters](doc/PLAN.md#ripple-scale) from above.
+Each alternating segment in the lower left measures one meter.
+
+The optional [breakup experiment](physics/examples/fragmentation.rs)
 runs separately with a positive strength in pascals.
 
 ```sh

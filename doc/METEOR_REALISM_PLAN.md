@@ -25,7 +25,7 @@ The [shared renderer](../src/atmospheric_effects.rs) draws an additive
 bow shock and a fading wake for each entity with `AtmosphericEffects`.
 The [meteor adapter](../src/meteor/effects.rs) assigns 75% of the optical
 proxy to the head and 25% to the wake. It scales the wake power thresholds
-by that same fraction. The rock, its graybody surface, the crossing marker,
+by that same fraction. The rock, its graybody surface, the splash,
 the tracking camera and the replay clock stay in the meteor scene.
 
 To add another source, implement `FlightHistory` on its trajectory type.
@@ -383,9 +383,9 @@ curve. There is no total-light budget from which to deduct the surface.
 ### Fixed-exposure captures
 
 Run `cargo run -- --offline --capture-meteor`. The [capture sequence](../src/capture/meteor.rs)
-now writes 53 PNG and pose CSV pairs plus `light.csv` and four linear GPU
-readbacks to `target/meteor` for this flight. Ordinary cameras retain
-their previous settings. Meteor cameras accumulate opaque and additive
+writes PNG and pose CSV pairs through [splashdown](PLAN.md#ocean-impact),
+plus `light.csv` and four linear GPU readbacks to `target/meteor`.
+Ordinary cameras retain their previous settings. Meteor cameras accumulate opaque and additive
 light in linear RGBA16F. Bevy applies a fixed 0 EV adjustment (gain 1),
 per-channel Reinhard `x / (1 + x)`, then sRGB encoding. Dithering and
 bloom are off. Add `--bloom` to `--meteor` or `--meteor-live` to enable
@@ -619,8 +619,8 @@ normalizations apply before occlusion, sampling and tone mapping.
 The pose files and `light.csv` retain `wake_w` as the instantaneous input.
 They append `wake_parcels` (total), `wake_grains` (subset) and
 `wake_emitted_w` (summed age-dependent power before display gates).
-Only the current mesh is cached. The endpoint still freezes the clock
-and replaces the meteor layers with the crossing marker.
+Only the current mesh is cached. The meteor adapter stops the gas and
+wake at [first water contact](PLAN.md#ocean-impact).
 
 ### Phase 7 measurements
 
@@ -839,8 +839,8 @@ Pose files and `light.csv` append core temperature, model and
 This includes cooling tracers in the wake. The surface signal is the
 three-band `surface_w` without reflected light. The diagnostic uses a
 common synthetic 2 kW threshold, low enough to retain the uniform
-control's residual glow. It applies before occlusion, exposure or the
-endpoint marker. It never switches off a light source. `cooling.csv`
+control's residual glow. It applies before occlusion, exposure or
+water contact. It never switches off a light source. `cooling.csv`
 records parameters, whether the signal reached threshold and the first
 sample below it after the last detection. A blank time means no such
 sample was observed.
@@ -889,8 +889,8 @@ cargo run -- --offline --capture-landing 1.035 0
 
 - [x] Extend [capture](../src/capture.rs) and the [GPU test](../tests/meteor.rs).
   Preserve `entry`, `peak` (dynamic pressure) and `last`. Add 5, 9, 12 and
-  20 s, the sampled optical maximum and a late view before the marker
-  replaces the rock. Recompute extrema per model. Skip times beyond an
+  20 s, the sampled optical maximum and a late view before
+  water contact. Recompute extrema per model. Skip times beyond an
   early terminal event. Replace the orange-pixel check with tests for
   upstream emission, wake decay, exposure and depth occlusion.
 - [x] Repeat the [Phase 3 camera](PLAN.md#fixed-camera-observations) at
@@ -900,8 +900,9 @@ cargo run -- --offline --capture-landing 1.035 0
   ten times the range. Convert degrees to radians at input. Save poses,
   timestamps, model parameters, light curves and labeled images.
 - [x] Check the separate landing camera at 400 km, 10 km and 1.8 m.
-  Keep the depth-tested crossing marker. Contact, explosions, full gas
-  dynamics and quantitative spectral reconstruction remain outside scope.
+  The [ocean impact](PLAN.md#ocean-impact) supersedes the original
+  crossing marker. Explosions, full gas dynamics and quantitative
+  spectral reconstruction remain outside scope.
 - [ ] Compare timing and normalized brightness against an independently
   documented fireball with known viewing geometry. Record provenance,
   camera response, saturation and uncertainties. Identify any parameters

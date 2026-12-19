@@ -286,15 +286,16 @@ including its terrain correction, before converting to f32 Earth radii.
 The 64 Hz fixed clock drives both modes. Each display time selects two
 adjacent accepted frames, even if a tick covers many steps. Linear
 interpolation uses their actual timestamps, including the short final step.
-The marker, temperature, wake, sky and ocean follow the same playhead. At
-the endpoint the clock holds the last frame. Live mode keeps a full
+The temperature, wake, sky, ocean and splash follow the same playhead.
+The clock pauses when the water settles. Live mode keeps a full
 checkpoint at entry and each whole second. Moving backward restores the
 last checkpoint at or before the requested time, discards later history
 and integrates forward on the original grid. A fractional seek keeps the
 first accepted state beyond the playhead for interpolation.
 
 Use **P** to pause or resume, **−** and **=** to change speed, **[** and
-**]** to seek by one second and **R** to rewind. `--paused` also works at
+**]** to seek by one second and **R** to rewind. Press **I** to replay
+the impact from 0.5 s before contact at 1×. `--paused` also works at
 startup. Studio light makes the equatorial night scene visible. **L**
 toggles natural lighting. The original Phase 3 shader used the square root
 of heat flux relative to 1 GW/m² for a bounded glow and wake.
@@ -307,8 +308,10 @@ Earth-fixed meters. Brightness and width are illustrative. These effects never e
 
 The offline capture saves `entry`, `peak` and `last` as PNG and CSV pairs
 under `target/meteor`. Each 1280 × 800 studio view uses a 42° vertical
-field of view (0.7330383 rad). Place the eye 14 m south and 1.8 m above
-the center, then aim 1.5 m west and 1 m above it. The CSV records actual
+field of view (0.7330383 rad). Above 45 m, the eye sits 14 m south and
+1.8 m above the center, aimed 1.5 m west and 1 m above it. On approach
+the camera eases up and centers the impact site. At contact the eye
+holds 14 m south and about 5.21 m above sea level. The CSV records actual
 eye position in Earth-fixed meters, camera-local to Earth-fixed quaternion
 (x, y, z, w), elapsed seconds, J2000 seconds, lens, telemetry and terrain
 status. Camera forward is local −Z and camera up is +Y.
@@ -317,17 +320,83 @@ status. Camera forward is local −Z and camera up is +Y.
 | --- | ---: | --- | --- | --- |
 | Entry | 0 | (0, −14, 6491001.800) | (0.685780, 0.036633, 0.038774, 0.725851) | Cold faceted sphere above the limb, clear of terrain |
 | Peak | 7.40625 | (97892.474, −14.000, 6389577.749) | (0.686057, 0.042192, 0.033520, 0.725549) | Luminous wake behind the sphere at 19,325.797 m, no visible intersection |
-| Last | 37.995125592 | (115085.787, −14.000, 6369962.260) | (0.686103, 0.043188, 0.032578, 0.725491) | The ocean occludes the lower half of the cyan ring at sea level |
+| Impact | 37.993361953 | (115085.787, −14.000, 6369965.669) | (0.626457, 0.007040, −0.005659, 0.779403) | The remnant touches the sea |
+| Last | 37.995125592 | (115085.787, −14.000, 6369965.669) | (0.626457, 0.007040, −0.005659, 0.779403) | Water hides the lower rock as the first lip rises |
 
-The last sample puts the **center** about 4.8 µm below the reference
-sphere, while the remnant still has a 0.240 m radius. A solid body would
-already intersect the water. The view switches to a depth-tested marker
-when height falls to the radius. No splash, strike or terrain collision
-is inferred. A future contact test must use physical, unexaggerated
-terrain and account for the body's extent. The separate landing check
-(`--offline --capture-landing 1.035 0`, same lens and lighting) showed
-open ocean at 400 km and 10 km and an unobstructed horizon at 1.8 m,
-with no visible gaps or meteor overlay.
+### Ocean impact
+
+Both presets descend over open ocean. The [timeline](../src/simulation/entry.rs)
+finds the first zero of center height minus the current ablated radius
+between accepted samples. It uses the same linear interpolation as the
+display. Sea level is the physical 6,371 km sphere. The ocean shader
+varies reflections only. The site stays fixed in rotating Earth axes.
+The reference flight still ends at the center crossing for comparison
+with the headless solver. Pose CSVs distinguish playback `elapsed_s`,
+the last available telemetry time `flight_sample_s` and signed seconds
+since first contact `impact_age_s`. Atmospheric values hold at the last
+sample while the sky, playhead and water advance.
+
+| Model | Longitude east | Contact (s) | Radius (m) | Speed (m/s) | Kinetic energy (MJ) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 1.03505° | 37.993362 | 0.2395 | 140.30 | 1.869 |
+| Two-temperature | 1.03770° | 34.995324 | 0.2577 | 149.78 | 2.653 |
+
+The rock follows its contact velocity for the few milliseconds until
+submerged. The [water mesh](../src/meteor/splash.rs) uses the tangential
+velocity for direction and the fourth root of normal kinetic energy
+relative to 1.75 MJ for length scaling. Time scales with the square
+root of length to keep spray acceleration at 9.81 m/s². The crown,
+return jet and two spreading waves are illustrative profiles. There
+is no underwater trajectory, fluid solver or dry terrain response.
+
+Five uneven folds define the crown. The eight-sided jet leans downrange
+and releases a second group of drops as it rises. The two bursts contain
+16 and 8 octahedra. Each wave has 12 long edges with tapered foam, and
+the lower edges submerge first. At peak overlap this uses 712 triangles
+before double-sided indexing, down from 5,392. Each triangle has a
+single flat color. Panel shading stays attached to the mesh as drops
+leave the scene.
+
+At 1280 × 800 with the fixed lens above, both studio captures showed a
+broken crown at +0.35 s, a central jet with detached spray at +0.74 s
+and broken polygonal crests at +2.5 s. The water cleared by +5 s.
+The previous 320 small drops and densely spaced wave folds obscured
+the silhouette. The larger, separated drops leave open space around
+the crest. The separate landing check
+(`--offline --capture-landing 1.035 0`) showed open ocean at 400 km
+and 10 km and a clear horizon at 1.8 m, with no splash geometry.
+
+#### Ripple scale
+
+The two low-poly crests use one representative wavelength. Taking it
+as the nominal fully opened crown foot radius (1.565 m times the
+energy-based length scale) is a visual modeling choice. With gravity
+`g = 9.81 m/s²`, the [deep-water dispersion relation](https://farside.ph.utexas.edu/teaching/336L/Fluid/node148.html)
+gives crest speed `c = sqrt(g λ / (2π))` and period `T = λ / c`. This
+describes crest motion. The model does not solve for a wave packet,
+impact cavity or measured wave spectrum.
+
+During initial entry, the source radius grows from the remnant radius
+toward λ with the same exponential opening as the crown. The leading
+crest adds `c t` to this radius and the second adds `c (t − T)` after
+one period. Both rings stay centered at first contact. Their widths
+and heights scale with λ and diminish over time. For the uniform model
+λ is 1.565 m, c is 1.563 m/s and T is 1.001 s. The previous 2.6 m/s
+and 0.67 s controls gave 1.74 m spacing but an inconsistent crest speed.
+
+| Model | Remnant diameter (m) | Outer / inner diameter at +1.42 s (m) | Outer / inner diameter at +2.50 s (m) |
+| --- | ---: | ---: | ---: |
+| Uniform | 0.479 | 7.57 / 4.44 | 10.95 / 7.82 |
+| Two-temperature | 0.515 | 8.00 / 4.61 | 11.51 / 8.13 |
+
+Measure between opposite polygon vertices at the center of each foam
+band. The distance across opposite flat sides is smaller by the factor
+`cos(π/12)`. With `--capture-meteor`, compare `impact-scale`, `fall-scale`
+and `ripples-scale`. The north-up camera covers 16 m vertically at sea
+level, giving 50 px/m at 1280 × 800. Each of the five alternating bars
+at lower left spans 1 m. They appear only in these scale captures.
+The [GPU check](../tests/meteor.rs) samples the bars and the crests
+at both times. The close tracking view foreshortens the rings.
 
 ### Optional fragmentation
 

@@ -53,6 +53,21 @@ impl SimulationClock {
         self.entry = Some(Box::new(entry));
     }
 
+    /// Replay the final half second of approach at normal speed, even
+    /// after a fast-forward or an automatic pause at the end of the scene.
+    pub fn replay_impact(&mut self) {
+        if let Some(entry) = &mut self.entry {
+            entry.seek(f64::INFINITY);
+            if let Some(hit) = entry.impact() {
+                entry.seek(hit.elapsed_s - 0.5);
+                self.rate = 0;
+                self.paused = false;
+            }
+            self.current = entry.system(1.);
+            self.previous = self.current;
+        }
+    }
+
     pub fn entry(&self) -> Option<&entry::Timeline> {
         self.entry.as_deref()
     }
@@ -159,6 +174,32 @@ mod tests {
         let clock = app.world().resource::<SimulationClock>();
         assert_eq!(clock.current, expected);
         assert_eq!(clock.sample(0.), expected);
+    }
+
+    #[test]
+    fn impact_shortcut_restarts_normal_speed_and_pause_holds_the_splash() {
+        for live in [true, false] {
+            let mut clock = SimulationClock::at(crate::earth::BODY.start_utc, true).unwrap();
+            clock.start_entry(live, ThermalModel::Ablation);
+            clock.change_rate(3);
+            clock.replay_impact();
+            assert_eq!(clock.rate(), 1);
+            let start = clock.entry().unwrap().time(1.);
+            // Binary 1/64 s ticks and the half-second lead are exact.
+            for _ in 0..64 {
+                clock.advance(1. / 64.);
+            }
+            clock.retime(1., 0., true);
+            let entry = clock.entry().unwrap();
+            let hit = entry.impact().unwrap();
+            assert_eq!(hit.elapsed_s, start + 0.5);
+            assert_eq!(entry.splash(entry.time(0.)), Some((hit, 0.5)));
+            assert_eq!(clock.rate(), 0);
+            assert_eq!(clock.sample(0.), clock.sample(1.));
+            clock.retime(1., 10., false);
+            clock.replay_impact();
+            assert_eq!(clock.entry().unwrap().time(0.), start);
+        }
     }
 
     #[test]

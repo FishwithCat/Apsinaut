@@ -11,7 +11,7 @@ use crate::{
     },
     simulation::{
         SimulationClock,
-        entry::{DisplayPoint, Timeline},
+        entry::{DisplayPoint, SPLASH_S, Timeline},
     },
     view::{METEOR_EXPOSURE_EV, Orbit},
 };
@@ -47,7 +47,7 @@ fn write_flow(file: &mut impl Write, entry: &Timeline, point: DisplayPoint, head
     let [x, y, z] = point.air_relative_velocity_m_s.to_array();
     let shock = Shock::new(point.into(), SHOCK);
     let gas_emitted_w = head_w * shock.visibility + wake.power_w;
-    writeln!(
+    write!(
         file,
         "{x},{y},{z},{},{},{},{},{},{},{},{},{:?},{gas_emitted_w}",
         point.density_kg_m3,
@@ -123,6 +123,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
         )
         .unwrap();
         let gas_emitted_w = write_flow(&mut curve, entry, p, light.head_w);
+        writeln!(curve).unwrap();
         gas.sample(t, gas_emitted_w);
         surface.sample(t, light.surface_w);
     }
@@ -231,6 +232,45 @@ pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
             }
         }
     }
+    if let Some(hit) = entry.impact() {
+        for (name, age) in [
+            ("approach", -0.025),
+            ("impact", 0.),
+            ("strike", 0.065),
+            ("crown", 0.35),
+            ("splash", 0.74),
+            ("fall", 1.42),
+            ("ripples", 2.5),
+            ("settled", SPLASH_S),
+        ] {
+            frames.push(Shot {
+                name: name.into(),
+                time: hit.elapsed_s + age,
+                studio: true,
+                view: default(),
+                linear: false,
+            });
+        }
+        for (label, age) in [("impact", 0.), ("fall", 1.42), ("ripples", 2.5)] {
+            frames.push(Shot {
+                name: format!("{label}-scale"),
+                time: hit.elapsed_s + age,
+                studio: true,
+                view: MeteorView {
+                    angle: Angle::Scale,
+                    ..default()
+                },
+                linear: false,
+            });
+        }
+        frames.push(Shot {
+            name: "splash-natural".into(),
+            time: hit.elapsed_s + 0.74,
+            studio: false,
+            view: default(),
+            linear: false,
+        });
+    }
     // Capture the step into ablation and the subsequent growth without
     // tying the comparison to either thermal model's ignition time.
     if let Some(t) = entry
@@ -301,7 +341,8 @@ impl Shot {
             unreachable!()
         };
         let entry = clock.entry().unwrap();
-        let point = entry.point(entry.time(1.));
+        let elapsed = entry.time(1.);
+        let point = entry.point(elapsed);
         let eye = orbit.observer_m(&BODY, surface);
         let [x, y, z, w] = transform.rotation.to_array();
         let clipped = image
@@ -315,11 +356,11 @@ impl Shot {
             .count();
         let light = Emission::new(point, self.view.gas_scale);
         let mut file = File::create(directory.join(format!("{}.csv", self.name))).unwrap();
-        writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m,radius_m,efficiency,optical_proxy_w,surface_w,head_w,wake_w,layer,angle,studio,exposure_ev,tone_curve,bloom,clipped_pixels,{FLOW_COLUMNS}").unwrap();
+        writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m,radius_m,efficiency,optical_proxy_w,surface_w,head_w,wake_w,layer,angle,studio,exposure_ev,tone_curve,bloom,clipped_pixels,{FLOW_COLUMNS},flight_sample_s,impact_age_s").unwrap();
         write!(
             file,
             "{},{},{},{},{},{x},{y},{z},{w},{},",
-            point.elapsed_s,
+            elapsed,
             clock.current().seconds(),
             eye.x,
             eye.y,
@@ -351,6 +392,13 @@ impl Shot {
         )
         .unwrap();
         write_flow(&mut file, entry, point, light.head_w);
+        // Flight diagnostics stop at the accepted crossing. The pose,
+        // elapsed time and sky continue through the surface animation.
+        let age = entry
+            .impact()
+            .map(|p| (elapsed - p.elapsed_s).to_string())
+            .unwrap_or_default();
+        writeln!(file, ",{},{age}", point.elapsed_s).unwrap();
     }
 
     // Read the actual linear attachment, including MSAA resolve and depth.
