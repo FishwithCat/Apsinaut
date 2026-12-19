@@ -54,6 +54,9 @@ impl Plugin for EarthPlugin {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Surface {
+    /// Earth-fixed offsets in meters to periodic launch-frame wave coordinates.
+    #[uniform(0)]
+    ocean_from_eye: Mat4,
     #[storage(1, read_only)]
     facets: Handle<ShaderBuffer>,
 }
@@ -96,6 +99,7 @@ fn spawn_earth(mut commands: Commands, earth: Res<Earth>, mut materials: ResMut<
         NoFrustumCulling,
         Mesh3d(earth.mesh.clone()),
         MeshMaterial3d(materials.add(Surface {
+            ocean_from_eye: Mat4::IDENTITY,
             facets: earth.facets.clone(),
         })),
     ));
@@ -127,7 +131,7 @@ fn select_detail(
     track: Res<crate::ascent::Track>,
     earth: Res<Earth>,
     mut camera: Single<(&Camera, &Projection, &mut Transform), With<Camera3d>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut surfaces): (ResMut<Assets<Mesh>>, ResMut<Assets<Surface>>),
     mut previous: Local<Option<(DVec3, f64, bool, u64)>>,
     mut stream: ResMut<dem::Stream>,
 ) {
@@ -158,6 +162,9 @@ fn select_detail(
             .mesh(eye, focal_px, track.active(), &stream, orbit.altitude_m);
     if !track.active() {
         transform.translation = render_position(actual);
+        for (_, surface) in surfaces.iter_mut() {
+            surface.ocean_from_eye = earth.planet.ocean_from_eye(actual);
+        }
         stream.ground_m = actual.length() - RADIUS_M - orbit.altitude_m;
     }
     meshes.insert(earth.mesh.id(), mesh).unwrap();

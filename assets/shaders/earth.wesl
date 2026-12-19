@@ -1,3 +1,4 @@
+import package::shaders::ocean::{beach_sand, edge_foam, ocean, surf};
 import package::shaders::hillshade::hillshade;
 import package::shaders::facets::regional_paint;
 import package::shaders::atmosphere::{atmosphere, sunlight, globe_sun, EARTH_RADIUS};
@@ -5,6 +6,8 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_view_bindings::view,
 };
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> ocean_from_eye: mat4x4<f32>;
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -58,20 +61,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let footprint = mat2x2(dpdx(in.uv), dpdy(in.uv));
     let weight = (1.0 - smoothstep(160000.0,320000.0,length(in.uv)))
                * (1.0 - smoothstep(90000.0,490000.0,distance));
+    let incidence = max(0.055,abs(dot(eye,normalize(p))));
+    let px = 400.0 * view.clip_from_view[1][1] * pow(incidence,0.65) / max(1.0,distance);
+    let shore = water - in.color.a;
+    let shore_width = fwidth(in.color.a);
+    let near = 1.0 - smoothstep(5000.0,15000.0,length(in.uv));
     if weight > 0.0 {
-        let incidence = max(0.055,abs(dot(eye,normalize(p))));
-        let px = 400.0 * view.clip_from_view[1][1] * pow(incidence,0.65) / max(1.0,distance);
         var local = regional_paint(in.uv, water > 0.5, px, footprint);
-        let shore = abs(in.color.a - water);
-        let near = 1.0 - smoothstep(5000.0,15000.0,length(in.uv));
         if water > 0.5 {
-            let shallows = mix(vec3(0.105,0.72,0.62),local,smoothstep(0.0,850.0,shore));
-            local = mix(local, mix(vec3(0.86,0.96,0.88),shallows,smoothstep(1.0,2.0,shore)),near);
+            let lagoon = mix(vec3(0.077,0.72,0.60), vec3(0.015,0.38,0.50),smoothstep(0.0,55.0,-shore));
+            local = mix(local,lagoon,near*(1.0-smoothstep(0.0,850.0,-shore)));
         } else {
-            let sand = mix(vec3(0.61,0.32,0.14),vec3(0.95,0.69,0.3),smoothstep(4.0,5.0,shore));
+            let sand = beach_sand(in.uv,px);
             local = mix(local, sand, near*(1.0-smoothstep(24.0,27.0,shore)));
         }
         surface = mix(surface, local * light, weight);
+    }
+    if water > 0.0 && px > 0.24 {
+        let point = (ocean_from_eye * vec4(meters,1.0)).xyz;
+        let rotation = mat3x3(ocean_from_eye[0].xyz,ocean_from_eye[1].xyz,ocean_from_eye[2].xyz);
+        surface = mix(surface, ocean(surface,point,rotation*normalize(p),rotation*(-eye),rotation*sun,px),water);
+        if coverage > 0.9 && in.color.a < 1.0 {
+            let foam = edge_foam(surface,point,in.color.a,shore_width,px);
+            surface = mix(surface,foam,smoothstep(0.9,1.0,coverage));
+        }
+    }
+    if near > 0.0 {
+        surface = mix(surface,surf(surface,in.uv,shore,shore_width,px,light),near);
     }
     return vec4(atmosphere(view.world_position * EARTH_RADIUS, -eye, distance, sun, surface), 1.0);
 }

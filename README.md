@@ -4,7 +4,7 @@ Run `cargo run` from the repository root to explore the low-poly Earth. The
 base mesh ships with the application. In globe mode, drag with the left
 mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
 Right-click to land or press **G** to descend at the current subpoint.
-Press **W** to start at the Wenchang shore or **R**
+Press **W** to watch the [surf at Wenchang](#waves-and-shorelines) or **R**
 to reset. The view tilts toward the horizon below 300 km. Both camera
 modes share one Earth mesh and the same spherical atmosphere.
 
@@ -148,7 +148,7 @@ The offscreen test uses the same camera and a 1280 × 800 sRGB target with
 42° vertical field of view. A graphics adapter is required.
 
 ```sh
-# Write four presets, three turn frames and the 14 s climb to target/ascent
+# Write four presets, a second shore view, three turn frames and the 14 s climb to target/ascent
 cargo run -- --capture-ascent
 # Capture and compare against tests/reference/wenchang
 cargo test --test ascent -- --ignored --nocapture
@@ -172,6 +172,40 @@ ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/ascent/ascent.rgb
   -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v libx264 -crf 14 \
   -movflags +faststart -metadata comment="$(cat assets/earth/NOTICE.md)" target/ascent/ascent.mp4
 ```
+
+## Waves and shorelines
+
+Press **1** for the fixed shore camera or **W** to look around in globe
+mode. Waves continue while the camera is stationary. The shared
+[ocean shader](assets/shaders/ocean.wesl) samples crossing sine waves on
+triangles spaced 0.5, 2 and 8 m apart. Each triangle has one slope for
+sky reflections and sun glints. The finer layers fade first as the camera
+pulls back. Globe mode blends three planar projections and wraps the
+camera origin every 4096 m in double precision to keep the pattern
+anchored to Earth. The shader leaves the mesh and contact height unchanged.
+
+At Wenchang, the signed WorldCover distance guides broken crests toward
+the beach. A six-second wash advances over the sand and leaves a darker
+wet strip as it recedes. The timing, shallow colors and extent of the
+wash are illustrative. Elsewhere, streamed terrain has only a water
+fraction inferred from elevation. Foam follows that transition, so its
+width depends on mesh resolution and errors in the water mask.
+The design draws on [José Villegas’s flat-shaded waves](https://jose-villegas.github.io/post/low_poly_water/)
+and [Cyanilux’s shoreline breakdown](https://www.cyanilux.com/tutorials/shoreline-shader-breakdown/).
+
+For a fixed 8 m camera, run `cargo run -- --capture-shore-video`. This
+writes 8 s at 60 fps to `target/ascent/shore.rgba` (1.83 GiB). Use the
+[ascent encoding command](#wenchang-ascent) with `shore.rgba` and
+`shore.mp4`. Video time follows the frame index. The ascent test compares
+`01-ground` and `01-swash` at 0 and 2 s with the camera held still. It
+checks for motion on the sea and shore and a stable inland view.
+
+Using the landing camera above Wenchang (110.95113° E, 19.60392° N),
+the 400 km view retained the island outline. At 500 m the shallows
+followed the bay. At 30 m and 1.8 m the foam met the beach without
+visible gaps. The 30 m Guanabara Bay view showed a narrower foam band
+against rock. No opening was visible at the Bering Strait date line or
+the poles in the globe captures.
 
 ## Atmospheric scattering
 

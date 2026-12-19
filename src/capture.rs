@@ -19,6 +19,7 @@ use bevy::{
 pub enum Capture {
     Ascent,
     AscentVideo,
+    ShoreVideo,
     Globe,
     GlobeVideo,
     SurfaceVideo,
@@ -31,6 +32,7 @@ impl Capture {
         match arg {
             "--capture-ascent" => Some(Self::Ascent),
             "--capture-ascent-video" => Some(Self::AscentVideo),
+            "--capture-shore-video" => Some(Self::ShoreVideo),
             "--capture-globe" => Some(Self::Globe),
             "--capture-globe-video" => Some(Self::GlobeVideo),
             "--capture-surface-video" => Some(Self::SurfaceVideo),
@@ -45,6 +47,7 @@ impl Capture {
             Self::Ascent => SHOTS.len(),
             Self::Globe => GLOBE_SHOTS.len(),
             Self::AscentVideo => 18 * FPS,
+            Self::ShoreVideo => 8 * FPS,
             Self::GlobeVideo => 12 * FPS,
             Self::SurfaceVideo => 20 * FPS,
         }
@@ -57,6 +60,7 @@ impl Capture {
                 *orbit = target.at(DURATION * index as f64 / (self.frames() - 1) as f64)
             }
             Self::Ascent => track.seek(SHOTS[index].1),
+            Self::ShoreVideo => track.seek(0.),
             Self::AscentVideo => track.seek(index as f64 / FPS as f64),
             Self::Globe => {
                 let (_, lon, lat, h) = GLOBE_SHOTS[index];
@@ -86,19 +90,35 @@ impl Plugin for Capture {
                 video: None,
             })
             .add_systems(PostStartup, prepare)
-            .add_systems(Update, capture.after(stream_detail));
+            .add_systems(Update, capture.after(stream_detail))
+            .add_systems(Last, render_time);
     }
 }
 
-const SHOTS: [(&str, f64); 8] = [
-    ("01-ground", 0.),
-    ("02-low", 6.),
-    ("turn-09", 9.),
-    ("turn-10", 10.),
-    ("turn-11", 11.),
-    ("03-high", 12.),
-    ("climb-14", 14.),
-    ("04-leo", 18.),
+// Set only the generic clock extracted by Bevy for shader globals. The
+// virtual clock restores it next frame before streaming and camera updates.
+// Waiting for assets or GPU readback must never advance the waves.
+fn render_time(sequence: Res<Sequence>, mut time: ResMut<Time>) {
+    let seconds = match sequence.mode {
+        Capture::Ascent => SHOTS[sequence.index.min(SHOTS.len() - 1)].2,
+        Capture::Globe | Capture::Landing(_) => 0.,
+        _ => sequence.index as f64 / FPS as f64,
+    };
+    *time = Time::default();
+    time.advance_to(std::time::Duration::from_secs_f64(seconds));
+}
+
+// Name, camera time and sea time in seconds.
+const SHOTS: [(&str, f64, f64); 9] = [
+    ("01-ground", 0., 0.),
+    ("01-swash", 0., 2.),
+    ("02-low", 6., 6.),
+    ("turn-09", 9., 9.),
+    ("turn-10", 10., 10.),
+    ("turn-11", 11., 11.),
+    ("03-high", 12., 12.),
+    ("climb-14", 14., 14.),
+    ("04-leo", 18., 18.),
 ];
 const FPS: usize = 60;
 const LANDING: [(&str, f64); 7] = [
@@ -148,6 +168,7 @@ fn prepare(
         Capture::LandingVideo(_) => ("target/landing", Some("landing")),
         Capture::Ascent => ("target/ascent", None),
         Capture::AscentVideo => ("target/ascent", Some("ascent")),
+        Capture::ShoreVideo => ("target/ascent", Some("shore")),
         Capture::Globe => ("target/globe", None),
         Capture::GlobeVideo => ("target/globe", Some("globe")),
         Capture::SurfaceVideo => ("target/globe", Some("surface")),

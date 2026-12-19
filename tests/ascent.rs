@@ -73,7 +73,7 @@ fn wenchang_ascent() {
         "climb-14",
         "04-leo",
     ];
-    for name in names {
+    for name in names.into_iter().chain(["01-swash"]) {
         for suffix in ["", "-diff"] {
             if let Err(e) = fs::remove_file(format!("target/ascent/{name}{suffix}.png")) {
                 assert_eq!(e.kind(), ErrorKind::NotFound, "{e}");
@@ -90,6 +90,19 @@ fn wenchang_ascent() {
         let actual = image::open(format!("target/ascent/{name}.png"))
             .unwrap()
             .to_rgb8();
+        if name == "01-ground" {
+            let later = image::open("target/ascent/01-swash.png").unwrap().to_rgb8();
+            let motion = |x, y, width, height| {
+                let crop = |frame| image::imageops::crop_imm(frame, x, y, width, height).to_image();
+                compare(&crop(&actual), &crop(&later)).0.mean
+            };
+            // At this fixed camera, two seconds of wash and reflections
+            // change both patches by well over five 8-bit levels. Allow
+            // one level of rounding on the stationary land and sky.
+            assert!(motion(740, 590, 140, 180) > 5., "Stationary surf");
+            assert!(motion(1000, 400, 280, 230) > 5., "Stationary water");
+            assert!(motion(0, 0, 530, 800) <= 1., "Moving land or sky");
+        }
         let reference = image::open(format!("tests/reference/wenchang/{name}.png"))
             .unwrap()
             .to_rgb8();

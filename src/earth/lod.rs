@@ -197,6 +197,15 @@ impl Planet {
         unreachable!("Missing radial intersection on the closed Earth mesh")
     }
 
+    /// Map Earth-fixed, camera-relative meters to launch axes. Reduce the
+    /// origin in f64 before narrowing. The wave lattice repeats every 4096 m
+    /// on each axis (see ocean.wesl), including across the date line.
+    pub(super) fn ocean_from_eye(&self, eye: DVec3) -> Mat4 {
+        let rotation = self.frame.transpose();
+        let origin = (rotation * eye).rem_euclid(DVec3::splat(4096.));
+        Mat4::from_mat3_translation(rotation.as_mat3(), origin.as_vec3())
+    }
+
     /// Globe eye is Earth-fixed. Ascent eye is in the launch frame,
     /// relative to Earth's center. Subtract the latter before narrowing.
     pub fn mesh(
@@ -431,6 +440,27 @@ mod tests {
         assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
         assert_eq!(count, 2 * active - 4);
         count
+    }
+
+    #[test]
+    fn ocean_coordinates_stay_fixed_across_render_origins() {
+        let planet = globe();
+        let period = DVec3::splat(4096.);
+        for (lon, lat) in [(110.95113, 19.60392), (180., 0.), (0., 90.), (0., -90.)] {
+            let sample = eye(lon, lat, 0.);
+            let point = planet.frame * sample;
+            for offset in [DVec3::new(14., 1.8, -7.), DVec3::new(-27., 8., 32.)] {
+                let origin = point + offset;
+                let local = planet
+                    .ocean_from_eye(origin)
+                    .transform_point3((point - origin).as_vec3());
+                let delta = local.as_dvec3() - sample;
+                let error = delta - period * (delta / period).round();
+                // 1 mm covers f32 matrix rounding within one 4096 m period,
+                // and is less than 1/400 of the smallest wave facet.
+                assert!(error.length() < 0.001, "{lon}, {lat}: {error}");
+            }
+        }
     }
 
     #[test]

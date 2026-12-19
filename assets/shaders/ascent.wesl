@@ -1,3 +1,4 @@
+import package::shaders::ocean::{ocean, surf};
 import package::shaders::facets::regional_paint;
 import package::shaders::hillshade::{downhill, hillshade};
 import package::shaders::atmosphere::{atmosphere, sunlight};
@@ -81,7 +82,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var distant: vec3<f32>;
     if kind < 0.5 {
         let height = -kind;
-        let sand = mix(vec3(0.60,0.36,0.17),vec3(0.90,0.69,0.36),smoothstep(4.0,5.0,shore));
+        let sand = vec3(0.90,0.69,0.36);
         let beach = mix(5.0,27.0,local_weight);
         color = mix(sand*light*(1.0+variation*0.30),color,smoothstep(beach*0.985,beach,shore));
         color *= 1.0 + clamp(dot(n-radial,sun)*2.7,-0.44,0.34);
@@ -102,17 +103,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let strength = detail * smoothstep(8.0,105.0,height);
         distant = mix(surface, relief, strength);
     } else {
-        let depth = smoothstep(0.0,1400.0,-shore);
+        let depth = 0.53*smoothstep(0.0,55.0,-shore) + 0.47*smoothstep(0.0,1400.0,-shore);
         let lagoon = mix(vec3(0.068,0.63,0.55),vec3(0.011,0.20,0.37),depth);
         color = mix(color,lagoon*(1.0+variation*0.26),local_weight);
-        let foam = 1.0-smoothstep(1.15,1.65+variation*0.5,abs(shore));
-        color = mix(color,vec3(0.78,0.98,0.89),foam*local_weight);
         let glint = pow(max(0.0,dot(normalize(sun-ray),n)),60.0);
         color += glint * vec3(0.17,0.25,0.27);
-        let low = 1.0-smoothstep(20.0,1600.0,altitude);
-        let reflection = length(reflect(ray,n)-sun);
-        let shimmer = smoothstep(-0.32,0.43,variation);
-        color += low * vec3(1.0,0.75,0.44) * (0.14+shimmer) * exp(-reflection*4.0)*direct;
         distant = vec3(0.013,0.14,0.164)+in.color.rgb*vec3(0.98,0.61,0.35);
     }
 
@@ -138,5 +133,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Blend the complete orbital lighting once for both land and sea.
     color = mix(color,distant,orbit);
+    if kind > 0.5 {
+        color = ocean(color,local,radial,ray,sun,px);
+    }
+    if local_weight > 0.0 {
+        color = mix(color,surf(color,local.xz,shore,shore_width,px,light),local_weight);
+    }
     return vec4(atmosphere(eye,ray,range,sun,color),1.0);
 }
