@@ -45,6 +45,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let intensity = (0.16+0.20*strands)*falloff + 0.04*exp(-h*1.9);
     var color = style.rgb * vec3(1.0,0.43,0.18)*intensity;
     color += vec3(1.5,0.16,0.012)*exp(-h*54.0)*(0.65+0.5*strands);
+    // Illustrative inner streamers in photospheric units. The extended
+    // faint component remains visible when the disk is occulted.
+    if natural() {
+        color += style.rgb * vec3(1.0,0.43,0.18) * intensity
+            * (0.36 * sky_data.iy.w * exp(-h*14.0));
+    }
     if sky_data.bodies[observer()].eye.w > 0.5 {
         color *= sunlight(view.world_position*EARTH_RADIUS,ray);
     }

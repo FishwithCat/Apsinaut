@@ -1,4 +1,5 @@
 //! Shared camera-relative geometry and lighting for every registered renderer.
+mod exposure;
 use crate::{
     body::{BODIES, Body, SurfaceState},
     celestial::SkyState,
@@ -12,7 +13,11 @@ pub struct LightingPlugin;
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Lighting>()
-            .add_systems(PostUpdate, upload);
+            .add_systems(PostUpdate, upload)
+            .add_systems(
+                PostUpdate,
+                exposure::expose.run_if(not(resource_exists::<crate::meteor::MeteorView>)),
+            );
     }
 }
 
@@ -57,8 +62,16 @@ fn geometry(body: &Body, sky: &SkyState, eye_m: DVec3) -> Vec<[f32; 4]> {
             phase(3600.),
         ],
         basis.x_axis.as_vec3().extend(activity).to_array(),
-        axis(basis.y_axis),
-        axis(basis.z_axis),
+        basis
+            .y_axis
+            .as_vec3()
+            .extend(exposure::solar_radiance(sky) as f32)
+            .to_array(),
+        basis
+            .z_axis
+            .as_vec3()
+            .extend(exposure::NIGHT_GAIN.recip() as f32)
+            .to_array(),
     ]);
     for (entry, pose) in BODIES.iter().zip(&sky.poses) {
         let basis = pose.basis;

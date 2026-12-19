@@ -2,7 +2,7 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_view_bindings::view,
 };
-import package::shaders::lighting::{sky_data, visibility, globe_sun, basis, observer, source};
+import package::shaders::lighting::{sky_data, sunlight_scale, diffuse, regolith, globe_sun, basis, observer, source};
 import package::shaders::atmosphere::{atmosphere, EARTH_RADIUS};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> slot: u32;
@@ -33,18 +33,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let ray = normalize(in.world_position.xyz);
     let sun = normalize(source().xyz - p);
     let day = max(0.0, dot(normal,sun));
-    let exposure = visibility(p,slot);
-    // The night side stays opaque, even when it transits the Sun.
-    // A bright crescent can cover only a fraction of a wide-angle pixel.
-    // Reduce exposure in narrow captures without changing the silhouette.
-    let wide = 1.0 - smoothstep(3.0,9.0,view.clip_from_view[1][1]);
-    let fill = vec3(0.019,0.025,0.038) * (1.0 + 3.0 * wide);
-    let pigment = in.color.rgb;
-    var color = pigment * (fill + vec3(1.85,1.82,1.79) * day * exposure * (1.0 + 5.0 * wide));
+    let flux = sunlight_scale(p,slot);
+    var color = in.color.rgb * regolith(day, max(0.0,dot(normal,-ray)), flux);
     if sky_data.bodies[slot].eye.w > 0.5 {
+        color = in.color.rgb * diffuse(day * flux);
         // Blue scattering on bodies with an atmosphere.
         let rim = pow(saturate(1.0 + dot(normal,ray)), 3.0);
-        color += vec3(0.07,0.29,0.67) * (0.10 + rim) * sqrt(day) * exposure;
+        color += vec3(0.07,0.29,0.67) * (0.10 + rim) * sqrt(day) * flux;
     }
     if sky_data.bodies[observer()].eye.w > 0.5 {
         // Scattering and extinction are shared with the adjacent sky.

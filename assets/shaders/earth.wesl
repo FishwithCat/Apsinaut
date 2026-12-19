@@ -1,4 +1,4 @@
-import package::shaders::lighting::{globe_sun, natural, eclipse};
+import package::shaders::lighting::{globe_sun, natural, incident};
 import package::shaders::ocean::{edge_foam, ocean};
 import package::shaders::hillshade::hillshade;
 import package::shaders::atmosphere::{atmosphere, sunlight, skylight, surface_light, EARTH_RADIUS};
@@ -38,11 +38,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let facet_normal = normalize(cross(dpdy(meters), dpdx(meters)));
     let normal = normalize(mix(facet_normal, up, sea));
     let sun = globe_sun(view.world_from_view);
-    let direct = sunlight(p * EARTH_RADIUS, sun) * eclipse(p);
-    // Keep coastlines readable when looking back toward the Sun from orbit.
-    // This display lift fades out before approach and leaves direct light alone.
-    let night_fill = vec3(0.15,0.20,0.27) * smoothstep(1.0e6,8.0e6,altitude);
-    let sky = select(vec3(1.0), max(night_fill,skylight(dot(up,sun))), natural());
+    let flux = incident(p);
+    let direct = sunlight(p * EARTH_RADIUS, sun) * flux;
+    let sky = select(vec3(1.0), skylight(dot(up,sun)) * flux, natural());
     let specular = select(vec3(1.0), direct, natural());
     let light = surface_light(sky,direct,dot(normal,sun));
     let glint = pow(max(dot(normal, normalize(eye + sun)), 0.0), 52.0);

@@ -10,11 +10,13 @@ struct Sky {
     light: vec4<f32>,
     info: vec4<f32>, // observer slot, light slot, short and long cycle angles
     ix: vec4<f32>, // inertial X column, normalized auroral activity
-    iy: vec4<f32>,
-    iz: vec4<f32>,
+    iy: vec4<f32>, // inertial Y column, photospheric radiance
+    iz: vec4<f32>, // inertial Z column, night reference in scene units
     bodies: array<Instance>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> sky_data: Sky;
+
+fn night_reference() -> f32 { return sky_data.iz.w; }
 
 fn observer() -> u32 { return u32(sky_data.info.x); }
 
@@ -64,7 +66,27 @@ fn visibility(p: vec3<f32>, receiver: u32) -> f32 {
     return transmission;
 }
 
-fn eclipse(p: vec3<f32>) -> f32 {
+// Scene-linear radiance relative to a white Lambertian surface at 1 AU.
+// Distances cancel in the projected solid angle of the illuminating disk.
+fn sunlight_scale(p: vec3<f32>, receiver: u32) -> f32 {
     if !natural() { return 1.0; }
-    return visibility(p,observer());
+    let delta = source().xyz - p;
+    return sky_data.iy.w * source().w * source().w / dot(delta,delta) * visibility(p,receiver);
+}
+
+fn incident(p: vec3<f32>) -> f32 {
+    return sunlight_scale(p,observer());
+}
+
+// Shared by distant and local airless terrain. The small, cool residual
+// is illustrative indirect light. The camera exposes the entire HDR image.
+fn diffuse(direct: f32) -> vec3<f32> {
+    return vec3(0.00012,0.00015,0.00021) + vec3(1.04,1.02,1.0) * direct;
+}
+
+// A bounded Lommel-Seeliger term softens the falloff at grazing angles
+// on dusty surfaces. Apply the same response at every viewing distance.
+fn regolith(mu_sun: f32, mu_eye: f32, flux: f32) -> vec3<f32> {
+    let scattering = 2.0 / max(1.0,mu_sun + mu_eye);
+    return diffuse(mu_sun * flux * mix(1.0,scattering,0.65));
 }

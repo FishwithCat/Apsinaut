@@ -149,7 +149,8 @@ fn spawn_camera(
 ) {
     let mut camera = commands.spawn((
         Camera3d::default(),
-        Tonemapping::None,
+        bevy::camera::Hdr,
+        Tonemapping::Reinhard,
         DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
             fov: FOV,
@@ -162,8 +163,6 @@ fn spawn_camera(
         let mut grading = bevy::render::view::ColorGrading::default();
         grading.global.exposure = METEOR_EXPOSURE_EV;
         camera.insert((
-            bevy::camera::Hdr,
-            Tonemapping::Reinhard,
             grading,
             Camera {
                 clear_color: ClearColorConfig::Custom(Color::BLACK),
@@ -279,7 +278,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_meteor_views_use_hdr_and_optional_bloom() {
+    fn all_views_use_hdr_and_only_meteors_opt_into_bloom() {
         use bevy::{camera::Hdr, post_process::bloom::Bloom, render::view::ColorGrading};
         for mode in [None, Some(false), Some(true)] {
             let mut app = App::new();
@@ -296,17 +295,15 @@ mod tests {
                 .query_filtered::<EntityRef, With<Camera3d>>()
                 .single(world)
                 .unwrap();
-            assert_eq!(camera.contains::<Hdr>(), mode.is_some());
+            assert!(camera.contains::<Hdr>());
             assert_eq!(camera.contains::<Bloom>(), mode == Some(true));
             let tone = camera.get::<Tonemapping>().unwrap();
+            assert_eq!(*tone, Tonemapping::Reinhard);
             if mode.is_some() {
-                assert_eq!(*tone, Tonemapping::Reinhard);
                 assert_eq!(
                     camera.get::<ColorGrading>().unwrap().global.exposure,
                     METEOR_EXPOSURE_EV
                 );
-            } else {
-                assert_eq!(*tone, Tonemapping::None);
             }
         }
     }

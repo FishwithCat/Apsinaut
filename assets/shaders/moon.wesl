@@ -1,4 +1,4 @@
-import package::shaders::lighting::{globe_sun, natural, eclipse};
+import package::shaders::lighting::{globe_sun, natural, incident, regolith};
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 
 // Body-fixed eye modulo 4096 m and reference radius in meters.
@@ -24,15 +24,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let meters = offset * grain.w;
     let normal = normalize(cross(dpdy(meters), dpdx(meters)));
     let horizon = smoothstep(-0.04, 0.02, dot(up, sun));
-    let visible = eclipse(view.world_position + offset);
-    let direct = max(0.0, dot(normal, sun)) * select(1.0, horizon * visible, natural());
+    let flux = incident(view.world_position + offset);
+    let direct = max(0.0, dot(normal, sun));
     // Flat facets and restrained cool fill. Accentuate slope contrast in
     // distant views without changing crater depths or the collision mesh.
     let facing = dot(in.world_normal, sun);
     let grade = facing * inverseSqrt(facing * facing + 0.06 * 0.06);
     let relief = 1.0 + 0.35 * grade - 0.24 * smoothstep(0.0, 0.04, in.uv_b.y);
-    let fill = select(0.21, 0.012 + 0.09 * horizon * visible, natural());
-    let light = vec3(0.83, 0.87, 1.0) * fill + vec3(1.15, 1.13, 1.1) * direct;
+    let studio = vec3(0.83, 0.87, 1.0) * 0.21 + vec3(1.15, 1.13, 1.1) * direct;
+    let reflected = regolith(direct, max(0.0,dot(normal,-normalize(offset))), horizon * flux);
+    let light = select(studio, reflected, natural());
     var pigment = in.color.rgb;
     let range_m = length(meters);
     // Fade coarse orbital face colors toward a common dust palette as a

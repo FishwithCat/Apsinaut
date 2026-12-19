@@ -41,33 +41,49 @@ fn sky_from_all_observers() {
     // At 42° vertical FOV, the upper-left crescent is ~11 px wide.
     // Allow for MSAA and the low-poly limb. A single star is much smaller.
     assert!(bright(&home, 207, 173, 17, 17, 100) >= 7);
-    assert!((85..170).contains(&bright(&home, 1136, 629, 20, 20, 200)));
+    // The luminous inner corona extends past the photosphere. Count
+    // only near-white samples and keep the dimmest lunar pixels above stars.
+    assert!((85..180).contains(&bright(&home, 1136, 629, 20, 20, 251)));
+    assert_eq!(bright(&home, 0, 0, 190, 800, 75), 0);
 
     let sun = read("default", "system/sun.png");
     let moon = read("default", "system/moon.png");
     // 1.6° field of view, 0.53° Sun. Allow ~3% on area for limb shading.
     let solar_area = |frame| bright(frame, 490, 250, 300, 300, 175);
     assert!((54_000..58_000).contains(&solar_area(&sun)));
-    // About 6000 right-hand pixels exceed luma 80. Allow 25% for lunar
+    // About 6300 right-hand pixels exceed luma 110. Allow 25% for lunar
     // albedo sampling while rejecting a full disk or a reversed phase.
-    assert!((4500..7500).contains(&bright(&moon, 640, 270, 130, 260, 80)));
+    assert!((4700..7900).contains(&bright(&moon, 640, 270, 130, 260, 110)));
     assert!(bright(&moon, 510, 270, 130, 260, 80) < 1200);
 
     capture("milky-way", &["--utc", "2026-03-23T19:00:00Z"]);
     let band = read("milky-way", "system/home.png");
     // Altair (J2000 19h50m47s, +8°52′06″) projects to (52,468).
     // Allow several pixels for the 4K map footprint and bilinear filtering.
-    assert!(bright(&band, 48, 464, 9, 9, 200) >= 5);
-    assert_eq!(bright(&home, 48, 464, 9, 9, 200), 0);
-    // Both strips clear Earth's limb. Require extended light on the left,
-    // well above the area covered by isolated stars or 8-bit rounding.
-    assert!(bright(&band, 0, 0, 300, 800, 30) > 160_000);
-    assert!(bright(&band, 980, 0, 300, 800, 30) < 20_000);
+    // A sunlit Earth keeps Altair below luma 70. Retain a visible peak
+    // near 50 with margin for atlas filtering, and reject a clipped sky.
+    assert!(bright(&band, 48, 464, 9, 9, 35) >= 5);
+    assert_eq!(bright(&band, 48, 464, 9, 9, 70), 0);
+    assert_eq!(bright(&home, 48, 464, 9, 9, 35), 0);
+    assert!(bright(&band, 0, 0, 300, 800, 18) < 2_000);
+
+    capture("dark", &["--utc", "2026-06-18T01:00:00Z"]);
+    let dark_sky = read("dark", "system/home.png");
+    // With the Sun behind Earth the diffuse band returns. Both strips
+    // clear the limb. Allow 20% variation in its ~207k illuminated pixels.
+    assert!(bright(&dark_sky, 0, 0, 300, 800, 18) > 160_000);
+    assert!(bright(&dark_sky, 980, 0, 300, 800, 18) < 20_000);
 
     capture("full", &["--utc", "2026-03-03T03:00:00Z"]);
     let full = read("full", "system/moon.png");
     // A nearly full lunar disk covers ~56k pixels. Allow for dark maria.
     assert!((44_000..65_000).contains(&bright(&full, 490, 250, 300, 300, 80)));
+
+    capture("total", &["--utc", "2026-03-03T11:34:00Z"]);
+    let eclipsed = read("total", "system/moon.png");
+    // The dark-adapted indirect component peaks near 23. Even after
+    // adaptation the umbra should have no sunlit facets.
+    assert_eq!(bright(&eclipsed, 490, 250, 300, 300, 40), 0);
 
     capture("transit", &["--utc", "2026-08-12T22:07:00Z"]);
     let transit = read("transit", "system/sun.png");

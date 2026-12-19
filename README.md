@@ -8,7 +8,7 @@ cancels any descent. Drag and scroll continue to control that body.
 The simulation keeps its time, rate and lighting mode. At the default
 Earth time, most of the near side of the Moon is dark. Press **L** to
 illuminate the terrain.
-For a view of the [Milky Way](#seeing-the-milky-way), start at 19:00 UTC.
+For a view of the [Milky Way](#seeing-the-milky-way), start on June 18, 2026 at 01:00 UTC.
 
 Drag with the left mouse button to orbit and scroll to zoom. On Earth
 and the Moon, right-click to land or press **G** to descend at the current subpoint.
@@ -342,31 +342,52 @@ the pole, prime meridian and periodic terms from
 
 ### Seeing the Milky Way
 
-Keep the default Earth camera and start at the following instant, or
-press **]** sixteen times from the paused startup view.
+Keep the default Earth camera and start with the Sun behind Earth.
+The band of starlight and dust lanes crosses the left side of the frame.
 
 ```sh
-cargo run -- --utc 2026-03-23T19:00:00Z --paused
+cargo run -- --utc 2026-06-18T01:00:00Z --paused
 ```
 
 ![The Milky Way and its dust lanes to the left of Earth](docs/milky-way.png)
 
-At 18,500 km above 18° W, 14° S, look left of Earth for a band of
-starlight crossed by dark dust lanes. Altair is near the left edge,
-slightly below center. The [system test](tests/system.rs) checks its
-position and the contrast between the two sides of the sky.
+For comparison, use `--utc 2026-03-23T19:00:00Z`. The bright side of
+Earth now fills much of the view. Altair is still visible near the left
+edge, slightly below center, but the diffuse band is faint.
 
 The background uses [NASA SVS Deep Star Maps 2020](assets/sky/NOTICE.md).
 Each viewing ray rotates into J2000 coordinates before sampling the bright
 stars and the Milky Way. The maps stay fixed as the observer moves through
 space. They omit stellar parallax and proper motion.
 
-Use the wide lens and natural lighting. Near Earth's surface the Milky
-Way fades through twilight, and atmospheric extinction dims it near the
-horizon. Solar glare and sunlit lunar ground also reduce visibility.
-Studio lighting retains a blue fill for terrain comparisons. Narrow system
-captures expose for the distant body and suppress both maps to avoid
-magnifying individual texels. These exposure choices approximate visibility.
+### Shared exposure
+
+In natural light the camera composites terrain, atmosphere, the Sun,
+corona and star field in linear HDR. A single exposure and Reinhard
+tone curve apply to the entire image. A white Lambertian surface facing
+the Sun at 1 AU defines unit radiance. Direct illumination follows the
+inverse square of the distance to the Sun and accounts for eclipses.
+The lunar surface uses the same diffuse response in both orbital views.
+
+The [camera meter](src/lighting/exposure.rs) samples a 16 × 16 grid
+over each disk clipped to the viewport. It weights the illuminated
+samples by screen area and rejects samples hidden by nearer bodies.
+This lets a ten-pixel Moon affect the exposure of a wide view.
+Near a surface the meter includes local daylight even if the horizon
+tilts out of frame. A large solar disk lowers exposure to show sunspots.
+
+Interactive exposure adapts in real time, including while paused.
+The time constants are 0.22 s toward bright scenes and 1.6 s toward
+dark scenes. Changing bodies or capturing a frame sets the exposure
+directly for reproducibility. Studio lighting and meteor measurements
+retain their fixed settings.
+
+The star maps, terrain colors, ambient fill and corona are visual
+approximations. The meter estimates diffuse reflectance and caps the
+gain at 64×. Night emission and the star maps share that reference.
+These choices preserve relative changes without calibrating absolute
+luminance or stellar magnitudes. Narrow captures filter out magnified
+star map texels. Atmospheric extinction still attenuates the horizon.
 
 ### Scale, phases and occultations
 
@@ -390,8 +411,7 @@ Direct illumination uses the projected overlap of a uniform solar disk
 and each spherical blocker. The shader multiplies the visible fractions
 for multiple blockers, an approximation when their shadows overlap.
 Atmospheric scattering uses one eclipse sample
-at the midpoint of the visible path. Exposure, night fill, solar glare
-and the distant Earth limb are illustrative. The model omits
+at the midpoint of the visible path. The distant Earth limb is illustrative. The model omits
 refraction, light travel time and terrain relief in cast eclipse shadows.
 
 ```sh
@@ -410,6 +430,8 @@ The dates describe simulated views from orbit.
 | --- | --- |
 | Earth, startup | The Moon has a right-hand crescent. Both distant bodies fit in the wide view. The solar disk spans about 267 pixels in the close-up. |
 | Earth, 2026-03-03 03:00 | The nearly full Moon shows maria on both sides of the disk. |
+| Earth, 2026-03-03 11:34 | The Moon lies in the umbra. The close-up shows a faint disk even at maximum gain. Atmospheric reddening is absent. |
+| Earth, 2026-03-23 19:00 and 2026-06-18 01:00 | With a bright Earth, Altair peaks near 50 on the 8-bit luma scale. With the Sun hidden in June, the Milky Way fills the left strip. |
 | Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. See `target/system/sun.png` after capturing at this instant. |
 | Earth, 2026-03-23 01:00 | Earth blocks the view of the Sun. Only terrain and the atmospheric limb are visible. |
 | Moon, 2026-03-06 12:00 | Earth appears as a blue crescent. |
@@ -453,12 +475,14 @@ natural lighting at a chosen instant throughout a capture.
 | Landed | Same site at 1.8 m, bearing 90°, pitch −2°. The solar disk and warm water reflection appear at dawn. Sunset is behind the camera. |
 | Ascent | First acceptance pose at 8 m. The shore brightens at dawn and the sky shows stars at night. |
 
-The fixed-camera checks passed with orbital lighting. At Wenchang the
+The fixed-camera checks passed with shared exposure. At Wenchang the
 dawn disk appeared above the water and the noon coastline was bright at
 400 km and 2 km. The offline fixture used overview terrain outside its
 cached tiles. At Copernicus (20.08° W, 9.62° N, 2026-03-06 12:00 UTC),
 the rim and slopes remained visible at 400 km and 2 km and the sky
-was dark above the sunlit slope at touchdown.
+was dark above the sunlit slope at touchdown. Metering the sphere alone
+initially washed out this slope. Including local sunlight in the meter
+restored the facets at 1.8 m.
 
 The test compares broad brightness ranges across times. In `globe-dusk`
 it also checks the Atlantic west of Africa, where gray haze used to
@@ -733,7 +757,7 @@ at 10 and 40 km. Optical coefficients in the shader are in inverse meters.
 The model omits multiple scattering, refraction and weather. Exposure,
 surface fill light and star visibility are artistic choices. Natural light
 uses the same solar direction for scattering, direct light and ocean
-glints. The sky fill and star visibility follow solar elevation. In studio
+glints. Solar elevation controls sky fill. In studio
 mode the light follows the camera to keep the selected region illuminated.
 
 The runtime integrates 24 view intervals and 8 solar intervals.

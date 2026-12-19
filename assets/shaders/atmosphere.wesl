@@ -1,4 +1,4 @@
-import package::shaders::lighting::{eclipse, natural};
+import package::shaders::lighting::{incident, natural, night_reference};
 import package::shaders::aurora::{aurora, AURORA_HEIGHT};
 // Earth-centered positions and path lengths in meters. The input radiances
 // are linear RGB. The atmosphere is spherical and horizontally homogeneous.
@@ -14,11 +14,11 @@ const OZONE = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 fn skylight(elevation_sine: f32) -> vec3<f32> {
     let twilight = smoothstep(-0.15, 0.055, elevation_sine);
     let day = smoothstep(-0.02, 0.38, elevation_sine);
-    return mix(vec3(0.009,0.015,0.034),vec3(0.38,0.43,0.56),twilight)
+    return mix(vec3(0.009,0.015,0.034) * night_reference(),vec3(0.38,0.43,0.56),twilight)
          + day * vec3(0.62,0.57,0.44);
 }
 
-// Shared natural exposure for terrain and water.
+// Diffuse response shared by terrain and water.
 // Direct light already includes solar transmittance and planetary occlusion.
 fn surface_light(sky: vec3<f32>, direct: vec3<f32>, incidence: f32) -> vec3<f32> {
     return vec3(0.20,0.26,0.38)*sky + max(incidence,0.0)*direct*vec3(1.12,1.10,1.08);
@@ -84,8 +84,8 @@ fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
     let outer_disc = outer * outer - dot(tangent, tangent);
     if natural() && outer_disc > 0.0 {
         let span = sqrt(outer_disc);
-        foreground = aurora(eye,ray,sun,max(0.0,closest-span),min(limit,entry),EARTH_RADIUS);
-        behind += aurora(eye,ray,sun,max(0.0,exit),min(limit,closest+span),EARTH_RADIUS);
+        foreground = night_reference() * aurora(eye,ray,sun,max(0.0,closest-span),min(limit,entry),EARTH_RADIUS);
+        behind += night_reference() * aurora(eye,ray,sun,max(0.0,exit),min(limit,closest+span),EARTH_RADIUS);
     }
     if exit <= entry { return foreground + behind; }
 
@@ -107,12 +107,12 @@ fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
         let source = BETA_R * (rho.x * rayleigh) + BETA_M * (rho.y * mie);
         scattered += transmittance * sunlight(p, sun) * source * (1.0 - step_t) / max(sigma,vec3(1e-12));
         if natural() {
-            foreground += transmittance * airglow(p,sun) * (end-start);
+            foreground += night_reference() * transmittance * airglow(p,sun) * (end-start);
         }
         transmittance *= step_t;
         start = end;
     }
-    // Relative solar irradiance in the scene's exposure.
+    // The same incident solar flux illuminates air and ground.
     let midpoint = eye + ray * (0.5 * (entry + exit));
-    return foreground + transmittance * behind + 9.0 * scattered * eclipse(midpoint / EARTH_RADIUS);
+    return foreground + transmittance * behind + select(9.0,3.14159265,natural()) * scattered * incident(midpoint / EARTH_RADIUS);
 }

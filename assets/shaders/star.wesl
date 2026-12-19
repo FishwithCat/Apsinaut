@@ -53,12 +53,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let mu = saturate(-dot(basis(slot)*n,ray));
     let clock = sky_data.info.zw;
-    let size = star.center.w / length(star.eye.xyz) * view.clip_from_view[1][1];
-    let resolved = smoothstep(0.025,0.13,size);
-    // Keep daylight exposure in the wide lens, resolving individual
-    // cells and dark spot groups as the disk grows in the frame.
+    // Keep radiance independent of the lens. Normalize the stylized
+    // granulation and leave headroom below the half-float HDR limit.
     let disk = granules(n,in.uv.x,mu,clock);
-    var color = mix(style.rgb * vec3(16.0,19.9,41.1),disk,resolved);
+    var color = disk * select(1.0,sky_data.iy.w / 1.3,natural());
     if sky_data.bodies[observer()].eye.w > 0.5 {
         color = atmosphere(view.world_position * EARTH_RADIUS,ray,
             length(in.world_position.xyz)*EARTH_RADIUS,globe_sun(view.world_from_view),color);
