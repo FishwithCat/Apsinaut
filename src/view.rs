@@ -1,0 +1,154 @@
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    prelude::*,
+    reflect::TypePath,
+    render::render_resource::AsBindGroup,
+    render::view::{DebandDither, Tonemapping},
+    shader::ShaderRef,
+};
+
+use crate::earth::{RADIUS_M, position_m, render_position};
+
+pub struct ViewPlugin;
+
+impl Plugin for ViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(MaterialPlugin::<Space>::default())
+            .init_resource::<Orbit>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, navigate);
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Space {}
+
+impl Material for Space {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/space.wesl".into()
+    }
+}
+
+/// Sub-camera longitude and latitude in radians, altitude above mean sea level.
+#[derive(Resource)]
+pub struct Orbit {
+    lon: f64,
+    lat: f64,
+    pub altitude_m: f64,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self {
+            lon: 23_f64.to_radians(),
+            lat: 19_f64.to_radians(),
+            altitude_m: 14_800_000.0,
+        }
+    }
+}
+
+impl Orbit {
+    fn transform(&self) -> Transform {
+        let eye = render_position(position_m(self.lon, self.lat, self.altitude_m));
+        Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y)
+    }
+}
+
+fn setup(
+    mut commands: Commands,
+    orbit: Res<Orbit>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Space>>,
+) {
+    commands.spawn((
+        Camera3d::default(),
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 42_f32.to_radians(),
+            near: 0.001,
+            ..default()
+        }),
+        orbit.transform(),
+    ));
+    let sky = Sphere::new(100.0)
+        .mesh()
+        .ico(2)
+        .unwrap()
+        .with_inverted_winding()
+        .unwrap();
+    commands.spawn((
+        Mesh3d(meshes.add(sky)),
+        MeshMaterial3d(materials.add(Space {})),
+    ));
+}
+
+pub fn navigate(
+    mut orbit: ResMut<Orbit>,
+    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    keys: Res<ButtonInput<KeyCode>>,
+) {
+    if mouse.pressed(MouseButton::Left) {
+        let speed = 0.001 * orbit.altitude_m / RADIUS_M;
+        orbit.lon -= motion.delta.x as f64 * speed;
+        orbit.lat = (orbit.lat + motion.delta.y as f64 * speed).clamp(-1.569, 1.569);
+    }
+    if scroll.delta.y != 0.0 {
+        let rate = match scroll.unit {
+            MouseScrollUnit::Line => 0.14,
+            MouseScrollUnit::Pixel => 0.002,
+        };
+        let zoom = (-rate * scroll.delta.y as f64).exp();
+        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(400_000.0, 40_000_000.0);
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        *orbit = Orbit::default();
+    }
+    if orbit.is_changed() {
+        **camera = orbit.transform();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_zoom_and_reset_without_a_renderer() {
+        let mut app = App::new();
+        app.init_resource::<Orbit>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .add_systems(Update, navigate);
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::new(70.0, 80.0);
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseScroll>()
+            .delta
+            .y = 100.0;
+        app.update();
+
+        let orbit = app.world().resource::<Orbit>();
+        assert!(orbit.lon < Orbit::default().lon && orbit.lat > Orbit::default().lat);
+        // Clamping and resetting assign exact constants, so no tolerance is needed.
+        assert_eq!(orbit.altitude_m, 400_000.0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyR);
+        app.update();
+        assert_eq!(
+            *app.world().get::<Transform>(camera).unwrap(),
+            Orbit::default().transform()
+        );
+    }
+}
