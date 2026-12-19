@@ -1,4 +1,4 @@
-import package::shaders::atmosphere::{atmosphere, globe_sun, EARTH_RADIUS};
+import package::shaders::atmosphere::{atmosphere, globe_sun, EARTH_RADIUS, natural, sky_background};
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 
 // Sample a sparse field in direction space to avoid seams at the poles.
@@ -16,7 +16,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let ray = normalize(in.world_position.xyz - view.world_position);
     let sun = globe_sun(view.world_from_view);
     let field = stars(ray, 150.0) * 0.6 + stars(ray, 245.0) * 0.25;
-    let space = vec3(0.002, 0.005, 0.015) + field * vec3(0.7, 0.86, 1.0);
+    var space = vec3(0.002, 0.005, 0.015) + field * vec3(0.7, 0.86, 1.0);
+    if natural() { space = sky_background(view.world_position * EARTH_RADIUS,ray,sun,space); }
     let distance = length(in.world_position.xyz - view.world_position) * EARTH_RADIUS;
     return vec4(atmosphere(view.world_position * EARTH_RADIUS, ray, distance, sun, space), 1.0);
 }

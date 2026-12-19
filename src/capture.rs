@@ -2,6 +2,7 @@ use std::{fs::File, io::Write};
 
 use crate::{
     ascent::Track,
+    celestial::{SimulationClock, sample_sun},
     earth::{dem::Stream, stream_detail},
     landing::{DURATION, Destination, EYE_M},
     view::Orbit,
@@ -17,6 +18,7 @@ use bevy::{
 
 #[derive(Clone, Copy, Resource)]
 pub enum Capture {
+    Daylight,
     Ascent,
     AscentVideo,
     ShoreVideo,
@@ -30,6 +32,7 @@ pub enum Capture {
 impl Capture {
     pub fn from_arg(arg: &str) -> Option<Self> {
         match arg {
+            "--capture-daylight" => Some(Self::Daylight),
             "--capture-ascent" => Some(Self::Ascent),
             "--capture-ascent-video" => Some(Self::AscentVideo),
             "--capture-shore-video" => Some(Self::ShoreVideo),
@@ -42,6 +45,7 @@ impl Capture {
 
     fn frames(self) -> usize {
         match self {
+            Self::Daylight => TIMES.len() * VIEWS.len(),
             Self::Landing(_) => LANDING.len(),
             Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
             Self::Ascent => SHOTS.len(),
@@ -55,6 +59,19 @@ impl Capture {
 
     fn set_frame(self, index: usize, track: &mut Track, orbit: &mut Orbit) {
         match self {
+            Self::Daylight => {
+                let view = index / TIMES.len();
+                match view {
+                    0 => *orbit = Orbit::default(),
+                    1..=3 => {
+                        let altitude = [400_000., 2_000., EYE_M][view - 1];
+                        *orbit = Orbit::from_degrees(110.95113, 19.60392, altitude);
+                        orbit.heading = 90_f32.to_radians();
+                        orbit.tilt = 88_f32.to_radians();
+                    }
+                    _ => track.seek(0.),
+                }
+            }
             Self::Landing(target) => *orbit = target.view(LANDING[index].1),
             Self::LandingVideo(target) => {
                 *orbit = target.at(DURATION * index as f64 / (self.frames() - 1) as f64)
@@ -92,6 +109,24 @@ impl Plugin for Capture {
             .add_systems(PostStartup, prepare)
             .add_systems(Update, capture.after(stream_detail))
             .add_systems(Last, render_time);
+        if matches!(self, Self::Daylight) {
+            app.add_systems(Update, set_daylight.before(sample_sun).before(capture));
+        }
+    }
+}
+
+// Hold the camera and waves still while sampling the same four instants.
+const TIMES: [(&str, &str); 4] = [
+    ("dawn", "2026-03-19T22:47:00Z"),
+    ("noon", "2026-03-20T04:47:00Z"),
+    ("dusk", "2026-03-20T10:47:00Z"),
+    ("night", "2026-03-20T16:47:00Z"),
+];
+const VIEWS: [&str; 5] = ["globe", "orbit", "approach", "landed", "ascent"];
+
+fn set_daylight(sequence: Res<Sequence>, mut clock: ResMut<SimulationClock>) {
+    if sequence.frames == 0 {
+        *clock = SimulationClock::at(TIMES[sequence.index % TIMES.len()].1, true).unwrap();
     }
 }
 
@@ -101,7 +136,7 @@ impl Plugin for Capture {
 fn render_time(sequence: Res<Sequence>, mut time: ResMut<Time>) {
     let seconds = match sequence.mode {
         Capture::Ascent => SHOTS[sequence.index.min(SHOTS.len() - 1)].2,
-        Capture::Globe | Capture::Landing(_) => 0.,
+        Capture::Daylight | Capture::Globe | Capture::Landing(_) => 0.,
         _ => sequence.index as f64 / FPS as f64,
     };
     *time = Time::default();
@@ -164,6 +199,7 @@ fn prepare(
     mut sequence: ResMut<Sequence>,
 ) {
     let (directory, video) = match sequence.mode {
+        Capture::Daylight => ("target/daylight", None),
         Capture::Landing(_) => ("target/landing", None),
         Capture::LandingVideo(_) => ("target/landing", Some("landing")),
         Capture::Ascent => ("target/ascent", None),
@@ -230,6 +266,11 @@ fn saved(
         file.write_all(pixels).unwrap();
     } else {
         let path = match sequence.mode {
+            Capture::Daylight => format!(
+                "target/daylight/{}-{}.png",
+                VIEWS[index / TIMES.len()],
+                TIMES[index % TIMES.len()].0
+            ),
             Capture::Landing(_) => format!("target/landing/{}.png", LANDING[index].0),
             Capture::Globe => format!("target/globe/{}.png", GLOBE_SHOTS[index].0),
             Capture::Ascent => format!("target/ascent/{}.png", SHOTS[index].0),

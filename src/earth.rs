@@ -23,6 +23,14 @@ pub fn position_m(lon: f64, lat: f64, height_m: f64) -> DVec3 {
     DVec3::new(equatorial * east, north, equatorial * greenwich) * (RADIUS_M + height_m)
 }
 
+/// Wenchang east, up and south unit axes expressed in Earth-fixed coordinates.
+pub(crate) fn launch_frame() -> bevy::math::DMat3 {
+    let lon = 110.95113_f64.to_radians();
+    let up = position_m(lon, 19.60392_f64.to_radians(), 0.) / RADIUS_M;
+    let east = DVec3::new(lon.cos(), 0., -lon.sin());
+    bevy::math::DMat3::from_cols(east, up, east.cross(up))
+}
+
 /// Globe transforms and camera-relative offsets use one radius per unit.
 pub fn render_position(position_m: DVec3) -> Vec3 {
     (position_m / RADIUS_M).as_vec3()
@@ -54,6 +62,9 @@ impl Plugin for EarthPlugin {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Surface {
+    #[storage(2, read_only)]
+    lighting: Handle<ShaderBuffer>,
+
     /// Earth-fixed offsets in meters to periodic launch-frame wave coordinates.
     #[uniform(0)]
     ocean_from_eye: Mat4,
@@ -92,13 +103,19 @@ impl FromWorld for Earth {
     }
 }
 
-fn spawn_earth(mut commands: Commands, earth: Res<Earth>, mut materials: ResMut<Assets<Surface>>) {
+fn spawn_earth(
+    lighting: Res<crate::lighting::Lighting>,
+    mut commands: Commands,
+    earth: Res<Earth>,
+    mut materials: ResMut<Assets<Surface>>,
+) {
     commands.spawn((
         crate::view::GlobeLayer,
         Name::new("Earth"),
         NoFrustumCulling,
         Mesh3d(earth.mesh.clone()),
         MeshMaterial3d(materials.add(Surface {
+            lighting: lighting.0.clone(),
             ocean_from_eye: Mat4::IDENTITY,
             facets: earth.facets.clone(),
         })),

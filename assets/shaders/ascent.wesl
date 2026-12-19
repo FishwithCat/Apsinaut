@@ -1,7 +1,7 @@
 import package::shaders::ocean::{ocean, surf};
 import package::shaders::facets::regional_paint;
 import package::shaders::hillshade::{downhill, hillshade};
-import package::shaders::atmosphere::{atmosphere, sunlight};
+import package::shaders::atmosphere::{atmosphere, sunlight, launch_sun, natural, skylight, surface_light, sky_background};
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     mesh_functions,
@@ -10,9 +10,6 @@ import bevy_pbr::render::{
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> planet: vec4<f32>;
-
-// Toward the sun in east/up/south coordinates. No visible solar disk.
-const SUN = vec3(0.67, 0.67, -0.33);
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -42,7 +39,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let offset = in.world_position.xyz;
     let ray = normalize(offset);
     let eye = -planet.xyz;
-    let sun = normalize(SUN);
+    let sun = launch_sun();
     let altitude = planet.w;
     let space = smoothstep(4500.0, 42000.0, altitude);
     // Alpha encodes negative regional elevation (m), water (1) or sky (2).
@@ -54,7 +51,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if kind > 1.5 {
         let star = stars(ray,190.0)*0.76 + stars(ray,317.0)*0.42;
         let night = vec3(0.012,0.019,0.038) + star;
-        return vec4(atmosphere(eye,ray,length(offset),sun,space*night),1.0);
+        var background = space*night;
+        if natural() {
+            background = sky_background(eye,ray,sun,vec3(0.002,0.005,0.015)+star);
+        }
+        return vec4(atmosphere(eye,ray,length(offset),sun,background),1.0);
     }
     // Remove per-triangle variation gradually as a face shrinks on screen.
     let footprint = in.uv.y / max(1.0,length(offset));
@@ -77,7 +78,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let variation = (seed-0.5)*detail*sparkle*(1.0-smoothstep(40.0,610.0,altitude));
     let direct = sunlight(local,sun);
     let diffuse = max(dot(sun,n),0.0);
-    let light = vec3(0.29,0.38,0.50) + diffuse*direct*vec3(1.16,1.13,1.05);
+    let sky = select(vec3(1.0), skylight(dot(radial,sun)), natural());
+    let specular = select(vec3(1.0), direct, natural());
+    let studio = vec3(0.29,0.38,0.50) + diffuse*direct*vec3(1.16,1.13,1.05);
+    let light = select(studio,surface_light(sky,direct,diffuse),natural());
+    let side = select(normalize(vec3(-0.45,0.0,0.89)),sun,natural());
     var color = in.color.rgb * light * (1.0+variation*0.23);
     var distant: vec3<f32>;
     if kind < 0.5 {
@@ -93,11 +98,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let rock = mix(vec3(0.76,0.29,0.18),vec3(0.98,0.78,0.59),smoothstep(790.0,1550.0,height));
         let plain = mix(foothill,coast,0.73*(1.0-smoothstep(0.0,23.0,height)));
         let albedo = mix(plain,rock,smoothstep(390.0,810.0,height));
-        let key = normalize((view.world_from_view * vec4(-0.8,0.75,-0.4,0.0)).xyz);
+        let key = select(normalize((view.world_from_view * vec4(-0.8,0.75,-0.4,0.0)).xyz),sun,natural());
         let facing = dot(normalize(mix(radial,facet,detail)),key);
-        let shade = vec3(0.30,0.35,0.41) + vec3(1.15,1.07,0.95)*direct*max(facing,0.0);
-        // Anchor the raking light to the landscape throughout the roll.
-        let side = normalize(vec3(-0.45,0.0,0.89));
+        let orbital = vec3(0.30,0.35,0.41) + vec3(1.15,1.07,0.95)*direct*max(facing,0.0);
+        let shade = select(orbital,surface_light(sky,direct,facing),natural());
         let surface = albedo * shade;
         let relief = hillshade(surface, slope, side, in.uv_b.y);
         let strength = detail * smoothstep(8.0,105.0,height);
@@ -105,10 +109,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         let depth = 0.53*smoothstep(0.0,55.0,-shore) + 0.47*smoothstep(0.0,1400.0,-shore);
         let lagoon = mix(vec3(0.068,0.63,0.55),vec3(0.011,0.20,0.37),depth);
-        color = mix(color,lagoon*(1.0+variation*0.26),local_weight);
+        let shallows = lagoon*(1.0+variation*0.26);
+        color = mix(color,select(shallows,shallows*light,natural()),local_weight);
         let glint = pow(max(0.0,dot(normalize(sun-ray),n)),60.0);
-        color += glint * vec3(0.17,0.25,0.27);
+        color += glint * specular * vec3(0.17,0.25,0.27);
         distant = vec3(0.013,0.14,0.164)+in.color.rgb*vec3(0.98,0.61,0.35);
+        if natural() { distant *= light; }
     }
 
     // The square root converts projected area to a linear facet scale.
@@ -121,7 +127,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if weight > 0.0 && orbit < 1.0 {
         // Half the globe's target widths keep regional facets close in
         // size to the slope and depth triangles that take over in orbit.
-        var paint = regional_paint(local.xz,kind > 0.5,2.0*facet_px,pixel);
+        var paint = regional_paint(local.xz,kind > 0.5,2.0*facet_px,pixel,
+            select(vec2(-0.45,0.89),sun.xz,natural()));
         if kind < 0.5 {
             let rim = smoothstep(0.22,1.70,shore/shore_width);
             paint = mix(vec3(0.96,0.69,0.35),paint,rim);
@@ -129,15 +136,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let shallows = (1.0-smoothstep(0.0,1050.0,-shore))*local_weight;
             paint = mix(paint,vec3(0.067,0.66,0.54),0.64*shallows);
         }
-        color = mix(color,paint,weight);
+        color = mix(color,select(paint,paint*light,natural()),weight);
     }
     // Blend the complete orbital lighting once for both land and sea.
     color = mix(color,distant,orbit);
     if kind > 0.5 {
-        color = ocean(color,local,radial,ray,sun,px);
+        color = ocean(color,local,radial,ray,sun,px,sky,specular);
     }
     if local_weight > 0.0 {
-        color = mix(color,surf(color,local.xz,shore,shore_width,px,light),local_weight);
+        color = mix(color,surf(color,local.xz,shore,shore_width,px,light,sky),local_weight);
     }
     return vec4(atmosphere(eye,ray,range,sun,color),1.0);
 }

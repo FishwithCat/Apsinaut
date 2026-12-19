@@ -72,10 +72,7 @@ impl Planet {
         assert_eq!(triangles.len(), local_faces * 11);
         assert_eq!(ops.len(), count * 12);
 
-        let lon = 110.95113_f64.to_radians();
-        let up = position_m(lon, 19.60392_f64.to_radians(), 0.) / RADIUS_M;
-        let east = DVec3::new(lon.cos(), 0., -lon.sin());
-        let frame = DMat3::from_cols(east, up, east.cross(up));
+        let frame = super::launch_frame();
         let mut sites = Vec::with_capacity(n);
         for v in vertices.as_chunks::<16>().0.iter() {
             let [x, y, z] = [0, 4, 8].map(|i| f64::from(float_at(v, i)));

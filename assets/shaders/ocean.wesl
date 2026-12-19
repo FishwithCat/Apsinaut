@@ -38,7 +38,7 @@ fn slopes(p: vec2<f32>, px: f32) -> vec2<f32> {
 // Launch-frame meters and directions. Blend projections around the sphere
 // to avoid a longitude seam or a singularity at the poles.
 fn ocean(base: vec3<f32>, p: vec3<f32>, up: vec3<f32>, ray: vec3<f32>,
-         sun: vec3<f32>, px: f32) -> vec3<f32> {
+         sun: vec3<f32>, px: f32, skylight: vec3<f32>, direct: vec3<f32>) -> vec3<f32> {
     let weight = smoothstep(0.35, 1.65, px);
     if weight == 0.0 { return base; }
     let axes = smoothstep(vec3(0.4), vec3(0.85), abs(up));
@@ -50,13 +50,17 @@ fn ocean(base: vec3<f32>, p: vec3<f32>, up: vec3<f32>, ray: vec3<f32>,
     let n = normalize(up - slope);
     let reflected = reflect(ray,n);
     let grazing = pow(1.0 - saturate(dot(-ray,n)), 4.0);
-    let sky = mix(vec3(0.51,0.81,0.93), vec3(0.12,0.41,0.77),
+    let blue = mix(vec3(0.51,0.81,0.93), vec3(0.12,0.41,0.77),
                   smoothstep(0.0,0.7,dot(reflected,up)));
+    // Approximate the warm band near the sun without a second sky march.
+    let horizon = 1.0-smoothstep(0.0,0.38,dot(reflected,up));
+    let warm = horizon * smoothstep(0.45,1.0,dot(reflected,sun)) * (1.0-skylight.r);
+    let sky = mix(blue*skylight,vec3(0.95,0.31,0.055)*skylight.r,warm);
     let facing = clamp(dot(n-up,sun)*2.45, -0.42, 0.36);
     let water = mix(base * (1.0 + facing), sky, 0.04 + 0.34*grazing);
     let sunward = saturate(dot(reflected,sun));
     let glint = 0.13 * pow(sunward,16.0) + 0.62 * pow(sunward,190.0);
-    return mix(base, water + glint * vec3(1.0,0.94,0.75), weight);
+    return mix(base, water + glint * direct * vec3(1.0,0.94,0.75), weight);
 }
 
 // Piecewise linear noise for broken crests and the edge of the wash.
@@ -84,7 +88,7 @@ fn beach_sand(p: vec2<f32>, px: f32) -> vec3<f32> {
 
 // Streamed terrain only has a water fraction. Keep the wash inside
 // the mixed strip and never infer a sandy beach from the height mask.
-fn edge_foam(base: vec3<f32>, p: vec3<f32>, mask: f32, width: f32, px: f32) -> vec3<f32> {
+fn edge_foam(base: vec3<f32>, p: vec3<f32>, mask: f32, width: f32, px: f32, sky: vec3<f32>) -> vec3<f32> {
     let nearby = smoothstep(0.24,1.2,px);
     let phase = TAU * (globals.time/6.0 + 0.13*sin(TAU*dot(p,vec3(19.0,31.0,57.0))/4096.0));
     let ripple = sin(TAU*dot(p,vec3(313.0,-215.0,158.0))/4096.0 - 2.0*phase);
@@ -92,14 +96,14 @@ fn edge_foam(base: vec3<f32>, p: vec3<f32>, mask: f32, width: f32, px: f32) -> v
     let aa = max(0.004,0.6*width);
     let foam = 1.0 - smoothstep(0.018-aa,0.018+aa,abs(edge));
     let shelf = smoothstep(0.53,0.62,mask) * (1.0-smoothstep(0.62,0.98,mask));
-    let shallows = mix(base,vec3(0.055,0.51,0.48),0.68*shelf);
-    return mix(base,mix(shallows,vec3(0.81,0.96,0.92),foam*(0.68+0.24*ripple)),nearby);
+    let shallows = mix(base,sky*vec3(0.055,0.51,0.48),0.68*shelf);
+    return mix(base,mix(shallows,sky*vec3(0.81,0.96,0.92),foam*(0.68+0.24*ripple)),nearby);
 }
 
 // WorldCover signed shore distance in meters, positive inland. Shade both
 // sides of the same cut so the leading edge can wash up onto the sand.
 fn surf(base: vec3<f32>, p: vec2<f32>, shore: f32, width: f32, px: f32,
-        light: vec3<f32>) -> vec3<f32> {
+        light: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
     let visible = smoothstep(0.16,1.3,px);
     if visible == 0.0 || shore > 6.0 || shore < -31.0 { return base; }
     let t = globals.time;
@@ -123,6 +127,6 @@ fn surf(base: vec3<f32>, p: vec2<f32>, shore: f32, width: f32, px: f32,
     let crest = abs(run-0.5)*12.0;
     let breaker = (1.0-smoothstep(0.24-aa,0.26+aa,crest - 0.41*lace)) * smoothstep(-0.28,0.16,lace+rough)
                 * smoothstep(0.0,1.6,-shore) * (1.0-smoothstep(5.0,31.0,-shore));
-    let white = vec3(0.86,1.0,0.95) * mix(light,vec3(1.0),0.55);
+    let white = vec3(0.86,1.0,0.95) * mix(light,sky,0.55);
     return mix(base,mix(color,white,max(max(foam,flecks),breaker)),visible);
 }

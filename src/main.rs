@@ -1,7 +1,9 @@
 mod ascent;
 mod capture;
+mod celestial;
 mod earth;
 mod landing;
+mod lighting;
 mod view;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
@@ -29,6 +31,25 @@ fn main() -> AppExit {
             _ => capture = Some(capture::Capture::LandingVideo(site)),
         }
     }
+    let utc = args.iter().position(|v| v == "--utc");
+    let start = utc.map_or("2026-03-20T07:00:00Z", |i| {
+        args.get(i + 1).map_or("", String::as_str)
+    });
+    let paused = capture.is_some() || args.iter().any(|v| v == "--paused");
+    let clock = match celestial::SimulationClock::at(start, paused) {
+        Ok(clock) => clock,
+        Err(e) => {
+            eprintln!("{e}");
+            return AppExit::error();
+        }
+    };
+    let studio = args.iter().any(|v| v == "--studio");
+    let daylight = matches!(capture, Some(capture::Capture::Daylight));
+    if daylight && (utc.is_some() || studio) {
+        eprintln!("--capture-daylight uses its own UTC sequence and natural light");
+        return AppExit::error();
+    }
+    let studio = studio || (capture.is_some() && !daylight && utc.is_none());
     let mut app = App::new();
     if capture.is_some() {
         app.add_plugins(
@@ -57,6 +78,12 @@ fn main() -> AppExit {
             ..default()
         }));
     }
+    app.insert_resource(clock)
+        .add_plugins(celestial::CelestialPlugin {
+            studio,
+            interactive: capture.is_none(),
+        })
+        .add_plugins(lighting::LightingPlugin);
     app.add_plugins((
         earth::EarthPlugin,
         view::ViewPlugin,

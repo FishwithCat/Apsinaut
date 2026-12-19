@@ -168,6 +168,8 @@ fn drive(
 }
 
 fn title(
+    clock: Res<crate::celestial::SimulationClock>,
+    sun: Res<crate::celestial::SunState>,
     mut window: Single<&mut Window>,
     orbit: Res<Orbit>,
     track: Res<Track>,
@@ -200,6 +202,7 @@ fn title(
             dest.lon, dest.lat
         )
     };
+    let text = format!("{text} · {}", clock.label(&sun));
     if window.title != text {
         window.title = text;
     }
@@ -225,16 +228,24 @@ mod tests {
     fn interactive_approach_waits_and_can_be_interrupted() {
         let target = Destination::parse(&["86.925".into(), "27.9881".into()]).unwrap();
         let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<Orbit>()
-            .init_resource::<Track>()
-            .init_resource::<Stream>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<AccumulatedMouseScroll>()
-            .add_plugins(LandingPlugin(Some(target)))
-            .add_systems(Update, navigate);
+        app.insert_resource(
+            crate::celestial::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
+        )
+        .init_resource::<Time<Fixed>>()
+        .add_plugins(crate::celestial::CelestialPlugin {
+            studio: false,
+            interactive: false,
+        })
+        .init_resource::<Time>()
+        .init_resource::<Orbit>()
+        .init_resource::<Track>()
+        .init_resource::<Stream>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .add_plugins(LandingPlugin(Some(target)))
+        .add_systems(Update, navigate);
         app.world_mut().spawn(Window::default());
         app.world_mut().spawn(Camera3d::default());
         app.world_mut()

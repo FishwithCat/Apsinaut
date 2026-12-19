@@ -32,6 +32,9 @@ impl Plugin for AscentPlugin {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Paint {
+    #[storage(2, read_only)]
+    lighting: Handle<ShaderBuffer>,
+
     // Earth center relative to the camera, and altitude in meters.
     #[uniform(0)]
     planet: Vec4,

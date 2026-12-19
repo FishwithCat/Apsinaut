@@ -10,6 +10,73 @@ modes share one Earth mesh and the same spherical atmosphere.
 
 ![Earth as rendered at startup](docs/earth.png)
 
+## Sun and simulation time
+
+Interactive sessions start at **2026-03-20 07:00 UTC**, at 1×. The window
+title shows the current lighting mode, UTC date, time and rate. Move the
+camera freely or switch views without changing the position of the Sun.
+
+| Key | Action |
+| --- | --- |
+| **P** | Pause or resume simulation time. The title shows 0× while paused. |
+| **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600× and 3600×. |
+| **[** / **]** | Jump back or forward one hour, including while paused. |
+| **L** | Toggle natural sunlight and studio lighting while keeping the clock running at its selected rate. |
+
+For sunrise, start at the first timestamp below, press **W** and turn
+east with the right arrow. Press **P** to resume. At 60×, one simulated
+minute passes per second. The camera tracks, terrain loading and waves
+retain their own playback timing so you can explore a frozen sunset.
+
+```sh
+cargo run -- --utc 2026-03-19T22:47:00Z --paused
+cargo run -- --land 110.95113 19.60392 --utc 2026-03-20T10:47:00Z
+cargo run -- --studio
+```
+
+The [clock and solar model](src/celestial.rs) accept RFC 3339 timestamps
+with an explicit offset. The clock stores f64 seconds since 2000-01-01
+12:00 UTC and advances in Bevy's fixed schedule. Rendering interpolates
+the previous and current timestamps before evaluating the Sun analytically.
+Rate changes affect elapsed simulated time. There is no orbit integrator yet.
+
+The model uses the [US Naval Observatory's approximate solar coordinates](https://aa.usno.navy.mil/faq/sun_approx)
+and equation of time. UTC approximates UT1 with 86,400 seconds per day.
+It omits leap seconds, atmospheric refraction and solar parallax. The
+seasonal declination changes which polar regions receive sunlight.
+The [lighting plugin](src/lighting.rs) rotates the Earth-fixed unit vector
+into Wenchang east/up/south axes in double precision. A single 32-byte GPU
+buffer supplies both directions to the terrain, ocean and sky. The clock
+can change without moving the render origin or rebuilding the terrain.
+
+### Reproducing daylight checks
+
+```sh
+cargo run -- --capture-daylight
+cargo test --test daylight -- --ignored --nocapture
+```
+
+Both commands write 20 frames to `target/daylight` with packaged terrain,
+a 1280 × 800 target, 42° vertical field of view and waves held at zero.
+Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
+16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
+The four timestamps are fixed for this check. Other captures default to
+studio mode for the original reference images. Pass `--utc` to freeze
+natural lighting at a chosen instant throughout a capture.
+
+| View | Camera and observations |
+| --- | --- |
+| Globe | 23° E, 19° N at 14,800 km. The terminator crosses Africa while the camera stays fixed. |
+| Orbit | 110.95113° E, 19.60392° N at 400 km. The illuminated sides of Hainan ridges reverse between dawn and dusk. |
+| Approach | Same site at 2 km. The bay and shoreline dim together at dusk. |
+| Landed | Same site at 1.8 m, bearing 90°, pitch −2°. The solar disk and warm water reflection appear at dawn. Sunset is behind the camera. |
+| Ascent | Preset 1 at 8 m. The shore brightens at dawn and the sky shows stars at night. |
+
+The test compares broad brightness ranges across times. It does not
+validate absolute luminance. Single scattering leaves a dark band near
+the antisolar horizon at dusk, and the star fields are illustrative.
+See the [terrain credits](assets/earth/NOTICE.md) for rendered views.
+
 ## Landing anywhere on Earth
 
 Right-click the globe to select a point on the visible sea-level sphere or
@@ -141,8 +208,8 @@ log(1 + distance in meters) and view angles. Local axes are east, up and south
 from the sea-level starting point. The great-circle path has initial tangent
 proportional to (1, 0, 0.22). Bearing runs clockwise from transported north,
 positive pitch looks up and roll is about camera +Z. The render origin follows
-the camera in double precision. Directional lighting and reflections remain
-visible without drawing the solar disk or rays.
+the camera in double precision. Studio captures retain directional lighting and reflections while omitting
+the solar disk. Natural lighting renders the disk through the atmosphere.
 
 The offscreen test uses the same camera and a 1280 × 800 sRGB target with
 42° vertical field of view. A graphics adapter is required.
@@ -222,9 +289,11 @@ Aerosols follow a 1.2 km profile with the Cornette–Shanks approximation to
 Mie scattering (g = 0.8). Ozone absorption peaks at 25 km and falls to zero
 at 10 and 40 km. Optical coefficients in the shader are in inverse meters.
 The model omits multiple scattering, refraction and weather. Exposure,
-surface fill light and star visibility are artistic choices. The ascent uses
-a fixed solar direction in the launch frame. The globe's light follows the
-camera to keep the selected region illuminated.
+surface fill light and star visibility are artistic choices. Natural light
+uses the same solar direction for scattering, direct light and ocean
+glints. The sky fill and star visibility follow solar elevation. In studio
+mode the ascent uses a fixed launch-frame direction and the globe's light
+follows the camera to keep the selected region illuminated.
 
 The runtime integrates 24 view intervals and 8 solar intervals. For a
 convergence check, increase both loop limits and their spacing divisors to
@@ -354,12 +423,11 @@ occlusion from the mean signed slope to neighboring vertices and stores one
 value per triangle. This local approximation omits long cast shadows.
 Lighting leaves the geometry and silhouette intact.
 
-During ascent the side light stays fixed in the launch frame. The orbital
+In natural light, regional and orbital relief follow the Sun. The orbital
 shader tapers the contrast for small projected faces and low terrain.
 Its lighting fades in with the [orbital palette](#multiscale-shading-during-ascent).
-The regional shading uses the same light direction. At 400 km
-the central Hainan ridges show distinct sunlit and shaded facets. In globe
-mode the same shading follows the studio light and fades with distance.
+In studio mode the ascent keeps a fixed side light in the launch frame.
+The globe's orbital shading follows the studio light and fades with distance.
 
 ### Wenchang patch
 

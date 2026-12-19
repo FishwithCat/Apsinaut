@@ -4,12 +4,14 @@ use crate::earth::Earth;
 use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 
 pub(super) fn spawn(
+    lighting: Res<crate::lighting::Lighting>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     earth: Res<Earth>,
     mut materials: ResMut<Assets<Paint>>,
 ) {
     let paint = materials.add(Paint {
+        lighting: lighting.0.clone(),
         planet: Vec4::ZERO,
         facets: earth.facets.clone(),
     });

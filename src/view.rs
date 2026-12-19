@@ -27,7 +27,10 @@ impl Plugin for ViewPlugin {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct Space {}
+struct Space {
+    #[storage(2, read_only)]
+    lighting: Handle<bevy::render::storage::ShaderBuffer>,
+}
 
 impl Material for Space {
     fn fragment_shader() -> ShaderRef {
@@ -92,6 +95,7 @@ impl Orbit {
 }
 
 fn setup(
+    lighting: Res<crate::lighting::Lighting>,
     mut commands: Commands,
     orbit: Res<Orbit>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -117,7 +121,9 @@ fn setup(
     commands.spawn((
         GlobeLayer,
         Mesh3d(meshes.add(sky)),
-        MeshMaterial3d(materials.add(Space {})),
+        MeshMaterial3d(materials.add(Space {
+            lighting: lighting.0.clone(),
+        })),
     ));
 }
 

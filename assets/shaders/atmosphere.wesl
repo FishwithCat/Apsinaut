@@ -7,9 +7,49 @@ const BETA_M = 3.996e-6;
 const MIE_EXTINCTION = 4.440e-6;
 const OZONE = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 
-// The freely orbiting globe uses a studio light attached to the camera.
+// Both vectors point toward the same Sun. W selects natural light (1)
+// or the original studio setup (0) for the reference captures.
+struct SolarLight {
+    earth: vec4<f32>,
+    launch: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> solar: SolarLight;
+
+fn natural() -> bool {
+    return solar.earth.w > 0.5;
+}
+
+fn launch_sun() -> vec3<f32> {
+    return select(normalize(vec3(0.67, 0.67, -0.33)), solar.launch.xyz, natural());
+}
+
 fn globe_sun(world_from_view: mat4x4<f32>) -> vec3<f32> {
+    if natural() { return solar.earth.xyz; }
     return normalize((world_from_view * vec4(-0.78, 0.52, 1.0, 0.0)).xyz);
+}
+
+// Artistic diffuse skylight fades through twilight. Keep a little blue
+// ambient light on the night side for silhouettes and dark adaptation.
+fn skylight(elevation_sine: f32) -> vec3<f32> {
+    let twilight = smoothstep(-0.15, 0.055, elevation_sine);
+    let day = smoothstep(-0.02, 0.38, elevation_sine);
+    return mix(vec3(0.009,0.015,0.034),vec3(0.38,0.43,0.56),twilight)
+         + day * vec3(0.62,0.57,0.44);
+}
+
+// Shared natural exposure for the globe, launch frame and orbital palette.
+// Direct light already includes solar transmittance and planetary occlusion.
+fn surface_light(sky: vec3<f32>, direct: vec3<f32>, incidence: f32) -> vec3<f32> {
+    return vec3(0.20,0.26,0.38)*sky + max(incidence,0.0)*direct*vec3(1.12,1.10,1.08);
+}
+
+fn sky_background(eye: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, stars: vec3<f32>) -> vec3<f32> {
+    let space = smoothstep(4500.0,42000.0,length(eye)-EARTH_RADIUS);
+    let night = 1.0-smoothstep(-0.18,0.01,dot(normalize(eye),sun));
+    // Solar angular radius ~0.267 degrees. Atmosphere attenuates the disk
+    // along the same path as starlight, and opaque terrain occludes it.
+    let disk = 1.0-smoothstep(0.0041,0.0052,length(ray-sun));
+    return stars * max(space,night) + vec3(16.0,15.5,14.8)*disk;
 }
 
 fn density(p: vec3<f32>) -> vec3<f32> {
