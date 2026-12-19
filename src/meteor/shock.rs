@@ -41,50 +41,50 @@ fn smooth_gate(x: f64, start: f64, end: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
-// Sample the gas between two faceted paraboloids. Each sheet has its own
-// depth test against the rock. UV stores fractional depth and light weight.
-// The vertex shader translates each sheet along local +Z, the nose.
+// Four depth samples between the detached paraboloids. Stagger each
+// octagon by half a side to form broad triangular faces around the nose.
 pub(super) fn mesh() -> Mesh {
-    const SHEETS: u32 = 16;
-    const SIDES: u32 = 16;
-    const RINGS: u32 = 10;
-    const CURVATURE: f32 = 0.44;
+    const SHEETS: usize = 4;
+    const SIDES: usize = 8;
+    const RINGS: usize = 6;
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uv = Vec::new();
     let mut indices = Vec::new();
-    // Both sides emit. Opposite windings keep the rock's default backface culling.
-    let mut triangle = |a, b, c| indices.extend([a, b, c, a, c, b]);
-    for i in 0..SHEETS {
-        let u = (i as f32 + 0.5) / SHEETS as f32;
+    for sheet in 0..SHEETS {
+        let u = (sheet as f32 + 0.5) / SHEETS as f32;
         let weight = 6. * u * (1. - u) / SHEETS as f32;
-        let tip = positions.len() as u32;
-        positions.push([0., 0., 1.]);
-        normals.push(Vec3::Z.to_array());
-        uv.push([u, weight]);
+        let mut face = |a: Vec3, b: Vec3, c: Vec3| {
+            // Sample the radial falloff once per face. Shared edges meet
+            // exactly, but their normals and emission stay discontinuous.
+            let center = (a + b + c) / 3.;
+            // Keep the broad outer triangles translucent over the rock.
+            let emission = weight * (-1.95 * center.truncate().length_squared()).exp();
+            let normal = (b - a).cross(c - a).normalize();
+            let i = positions.len() as u32;
+            positions.extend([a.to_array(), b.to_array(), c.to_array()]);
+            normals.extend([normal.to_array(); 3]);
+            uv.extend([[u, emission]; 3]);
+            // Opposite windings emit from both sides with normal backface culling.
+            indices.extend([i, i + 1, i + 2, i, i + 2, i + 1]);
+        };
+        let mut inner = [Vec3::Z; SIDES];
         for ring in 1..=RINGS {
-            let radius = 0.3 * ring as f32;
-            let z = 1. - CURVATURE * radius * radius;
-            let first = positions.len() as u32;
-            for side in 0..SIDES {
-                let (sin, cos) = (std::f32::consts::TAU * side as f32 / SIDES as f32).sin_cos();
-                let (x, y) = (radius * cos, radius * sin);
-                positions.push([x, y, z]);
-                normals.push(
-                    Vec3::new(2. * CURVATURE * x, 2. * CURVATURE * y, 1.)
-                        .normalize()
-                        .to_array(),
-                );
-                uv.push([u, weight * (-1.6 * radius * radius).exp()]);
-                let a = first + side;
-                let b = first + (side + 1) % SIDES;
-                if ring == 1 {
-                    triangle(tip, a, b);
-                } else {
-                    triangle(a - SIDES, a, b);
-                    triangle(a - SIDES, b, b - SIDES);
+            let radius = 0.48 * ring as f32;
+            let outer: [Vec3; SIDES] = std::array::from_fn(|side| {
+                let angle =
+                    std::f32::consts::TAU * (side as f32 + 0.5 * ring as f32) / SIDES as f32;
+                let (sin, cos) = angle.sin_cos();
+                Vec3::new(radius * cos, radius * sin, 1. - 0.44 * radius * radius)
+            });
+            for j in 0..SIDES {
+                let k = (j + 1) % SIDES;
+                face(inner[k], outer[j], outer[k]);
+                if ring > 1 {
+                    face(inner[j], outer[j], inner[k]);
                 }
             }
+            inner = outer;
         }
     }
     Mesh::new(PrimitiveTopology::TriangleList, default())
@@ -125,6 +125,28 @@ mod tests {
             let slow = Shock::new(p);
             assert_eq!(slow.visibility, 0.);
             assert!(slow.nose.is_normalized());
+        }
+    }
+
+    #[test]
+    fn each_shock_triangle_has_one_normal_and_emission_weight() {
+        let cap = mesh();
+        let normals = cap
+            .attribute(Mesh::ATTRIBUTE_NORMAL)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let bevy::mesh::VertexAttributeValues::Float32x2(uv) =
+            cap.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            unreachable!()
+        };
+        let indices: Vec<_> = cap.indices().unwrap().iter().collect();
+        for &[a, b, c] in indices.as_chunks::<3>().0 {
+            // The same values must reach all three vertices bit for bit.
+            assert_eq!([normals[a]; 2], [normals[b], normals[c]]);
+            assert_eq!([uv[a]; 2], [uv[b], uv[c]]);
+            assert!(normals[a][2] > 0. && uv[a][1] > 0.);
         }
     }
 

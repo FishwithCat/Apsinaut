@@ -4,6 +4,9 @@
 now drives separate graybody, gas and wake signals at fixed exposure.
 Phase 8 adds opt-in surface and core cooling. This is a physically
 motivated visualization without observational calibration.
+The [amber renderer](#amber-rendering) supersedes the original surface
+shading, shock discretization and near-field disks. The phase measurements
+below describe the versions tested at each milestone.
 
 The tracking camera should show a cold, faceted body entering the atmosphere,
 a compact luminous region forming around its leading face, a wake that fades
@@ -15,6 +18,66 @@ occlusion determine when the rock is visible through the gas.
 Phase 3 flight. Then compare old and new renders at fixed exposure. Change
 the thermal solver last so that the first visual comparisons use identical
 positions, radii and masses.
+
+## Amber rendering
+
+The game uses a stylized palette at the same fixed exposure. The renderer
+reads the existing light and flight history. Color, geometry and apparent
+brightness are artistic choices. The watts in the CSVs still refer to the
+underlying model before these effects.
+
+- The [rock](../src/meteor.rs) varies from 84% to 100% of the simulated
+  radius at its vertices. Its flat faces have stable mineral shades.
+  The [material](../assets/shaders/meteor.wesl) grades graybody emission
+  toward orange on windward faces. As shock visibility falls, the surface
+  returns to a residual glow governed by temperature.
+- The [shock](../src/meteor/shock.rs) retains the Phase 6 flow, gap and
+  thickness. Four sheets each use six octagonal rings at intervals of
+  0.48 rock radii. Adjacent rings turn by half a side (π/8 radians).
+  Each triangle uses a single flow-frame normal and an emission weight
+  sampled at its centroid. For normalized transverse distance `s`, the
+  radial factor is `exp(−1.95 s²)`. The steeper falloff keeps the broad
+  outer faces translucent over the rock. Two amber sheets lead into an
+  ivory crest and copper rim.
+- The [near wake](../src/meteor/wake/mesh.rs) groups gas by age into
+  100 µs intervals. Each section uses the duration-weighted center and
+  expanding radius. Its brightness uses the power per 100 µs of release
+  divided by radius squared and a 50 MW/m² display scale. Three seven-sided
+  shells form a gold core, amber mantle and copper edge. The pattern follows
+  simulation time. Below 9 km/s the older sections begin to separate.
+  Grains form pointed streaks along their own velocities.
+- Between 120 and 300 rock radii from the center, the shells and grains
+  crossfade linearly to the Phase 7 disks with a warm tint. This limits
+  gaps in the distant trail. The two representations share deposit history
+  and decay, but their projected intensity depends on viewing angle.
+
+### Amber verification
+
+Use the baseline Earth entry below and repeat with `--two-temperature`.
+The 1280 × 800 side pose uses a 42° vertical field of view, 0 EV, Reinhard
+and no bloom. The uniform gas maxima at 5 s, 6.65625 s and 9 s were 188,
+252 and 125 sRGB codes. At the two-temperature peak (6.6875 s), the
+rock remained visible behind the bright crest with zero clipped pixels.
+The wake broke into faint bands by 9 s. In natural light the central red
+code fell from 140 at 12 s to zero at 20 s. Both models reproduced their
+pre-change `light.csv` byte for byte at the 1/128 s physics step.
+
+Inspect the planes in `optical-detail.png` and `optical-detail-natural.png`.
+These poses rotate the side offset by 25° about local up, scale the range
+to one fifth and center the rock. The standard tracking camera is unchanged.
+In the uniform axial gas pass the blue codes at (632, 394) and (648, 405)
+were 131 and 239, compared with 237 at both pixels before flat shading.
+The first faceted pass made the near flank as bright as the underlying
+rock at the side-view center. After adjusting the falloff their red codes
+were 114 and 153. Isolated rock and wake peak images matched the previous
+amber version byte for byte in both thermal models.
+
+The first pass dimmed the uniform remnant too much as the shock vanished.
+Blending out the directional shading restored the late studio red code
+to 168. Compressing grain highlights removed the clipped pixels in the
+uniform side view at optical peak. The separate sea-level landing camera
+at 1.035° E, 0° N reproduced the original images at 400 km, 10 km and
+1.8 m byte for byte.
 
 ## Baseline and evidence
 

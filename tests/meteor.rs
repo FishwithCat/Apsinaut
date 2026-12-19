@@ -94,13 +94,21 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     let gas = read("optical-gas", 6.65625);
     let wake = read("optical-wake", 6.65625);
     let late = read("late", 37.9921875);
-    for angle in ["oblique", "axial", "wide"] {
+    for angle in ["oblique", "axial", "detail", "wide"] {
         read(&format!("optical-{angle}"), 6.65625);
         read(&format!("optical-{angle}-natural"), 6.65625);
     }
     // The near flank now emits in front of the rock. At disk center
     // it should brighten the rock without hiding the surface.
     let center = |im: &image::RgbImage| im.get_pixel(751, 475).0;
+    // Fixed side pose. Across the amber wake, distinguish a gold core
+    // from the copper edge by at least 50 sRGB codes. The windward face
+    // must likewise read hotter than the trailing face under studio fill.
+    let [red, green, blue] = wake.get_pixel(500, 215).0;
+    let rim = wake.get_pixel(500, 260);
+    assert!(red > 210 && green > 160 && green.saturating_sub(blue) > 40);
+    assert!(rim[0].saturating_sub(rim[1]) > 50 && green.saturating_sub(rim[1]) > 50);
+    assert!(rock.get_pixel(765, 489)[0].saturating_sub(rock.get_pixel(737, 461)[0]) > 50);
     assert_eq!(center(&wake), [0; 3]);
     assert!(center(&gas)[0] > 0 && center(&gas)[0] < center(&rock)[0]);
     assert!(center(&optical)[0] > center(&rock)[0]);
@@ -129,6 +137,9 @@ fn fixed_exposure_layers_and_sphere_crossing() {
             assert_eq!(rear.get_pixel(x, y).0, [0; 3]);
         }
     }
+    // Equidistant from the nose, the amber and ivory planes should differ
+    // by at least a quarter of the blue range despite the bright red core.
+    assert!(axial.get_pixel(648, 405)[2].saturating_sub(axial.get_pixel(632, 394)[2]) > 63);
     // Probe outside the roughly 32-pixel rock radius on all sides.
     for (x, y) in [(600, 400), (680, 400), (640, 360), (640, 440)] {
         assert!(axial.get_pixel(x, y)[0] > 170);

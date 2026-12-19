@@ -1,20 +1,18 @@
 //! Display-only deposits along accepted flight segments. Reconstruct just
 //! the active window, even on a large jump or a live checkpoint rewind.
+mod mesh;
+
 use super::{
     DisplayPoint, Layer, MeteorView,
     emission::{WAKE_FRACTION, gas_tint},
 };
 use crate::{
     body::SurfaceState,
-    earth::{BODY, RADIUS_M},
+    earth::BODY,
     simulation::{SimulationClock, entry::Timeline},
     view::Orbit,
 };
-use bevy::{
-    math::DVec3,
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-};
+use bevy::{math::DVec3, prelude::*};
 
 const LIFETIME_S: f64 = 0.016;
 const SPACING_M: f64 = 0.14;
@@ -30,6 +28,7 @@ enum Kind {
 struct Parcel {
     kind: Kind,
     birth_s: f64,
+    duration_s: f64,
     // Earth-centered and co-rotating, +X east at Greenwich, +Y north.
     position_m: DVec3,
     velocity_m_s: DVec3,
@@ -118,6 +117,7 @@ fn deposit(
         let mut gas = Parcel {
             kind: Kind::Gas,
             birth_s,
+            duration_s: end - start,
             position_m: a.position_m.lerp(b.position_m, f) - radius_m * forward,
             velocity_m_s: velocity * 0.18 + 0.014 * transverse,
             radius_m: 1.45 * radius_m,
@@ -173,35 +173,6 @@ impl WakeLight {
     }
 }
 
-// Each quad carries a camera-relative center, linear RGB and radius.
-// The shader expands it in the view plane and applies a radial profile.
-fn mesh(parcels: &[Parcel], now_s: f64, eye_m: DVec3) -> Mesh {
-    const UNIT_W_M2: f64 = 8e6;
-    let mut positions = Vec::with_capacity(4 * parcels.len());
-    let mut colors = Vec::with_capacity(4 * parcels.len());
-    let mut uv = Vec::with_capacity(4 * parcels.len());
-    let mut indices = Vec::with_capacity(6 * parcels.len());
-    for p in parcels {
-        let age = now_s - p.birth_s;
-        let center = BODY.render_position(p.center_m(age) - eye_m);
-        let expansion = if p.kind == Kind::Gas { 190. } else { 0. };
-        let radius_m = p.radius_m + expansion * age;
-        // Integral of (1 - r²)³ on the unit disk is pi/4.
-        let area_m2 = std::f64::consts::FRAC_PI_4 * radius_m.powi(2);
-        let rgb = (p.tint * (p.power_w(age) / (area_m2 * UNIT_W_M2))).as_vec3();
-        let i = positions.len() as u32;
-        positions.extend([center.to_array(); 4]);
-        colors.extend([rgb.extend((radius_m / RADIUS_M) as f32).to_array(); 4]);
-        uv.extend([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]);
-        indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
-    }
-    Mesh::new(PrimitiveTopology::TriangleList, default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices))
-}
-
 #[derive(Component, Default)]
 pub(super) struct Wake {
     last: Option<(f64, DVec3)>,
@@ -227,11 +198,11 @@ pub(super) fn draw(
     let eye = orbit.observer_m(&BODY, &surface);
     if wake.last != Some((t, eye)) {
         let parcels = history(entry, t);
-        if parcels.is_empty() {
+        let Some(mesh) = mesh::build(&parcels, p, eye) else {
             *visibility = Visibility::Hidden;
             return;
-        }
-        *meshes.get_mut(handle).unwrap() = mesh(&parcels, t, eye);
+        };
+        *meshes.get_mut(handle).unwrap() = mesh;
         wake.last = Some((t, eye));
     }
     *visibility = Visibility::Inherited;

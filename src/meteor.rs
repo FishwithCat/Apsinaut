@@ -35,6 +35,7 @@ pub enum Layer {
 pub enum Angle {
     #[default]
     Side,
+    Detail,
     Oblique,
     Axial,
     Downstream,
@@ -102,6 +103,8 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
     let eye = match angle {
         // Preserve the original evaluation order for the comparison poses.
         Angle::Side => position_m - 14. * north + 1.8 * up,
+        // Inspect the crest and the near flank at one fifth of the tracking range.
+        Angle::Detail => position_m + DQuat::from_axis_angle(up, 25_f64.to_radians()) * side * 0.2,
         Angle::Wide => position_m + 10. * side,
         Angle::Trail => position_m + 50. * side,
         Angle::Oblique => position_m + DQuat::from_axis_angle(up, 45_f64.to_radians()) * side,
@@ -120,7 +123,7 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
     );
     // Leave room above and west of the body for the wake.
     let line = match angle {
-        Angle::Axial | Angle::Downstream => position_m - eye,
+        Angle::Detail | Angle::Axial | Angle::Downstream => position_m - eye,
         _ => position_m - eye - 1.5 * east + up,
     };
     orbit.orientation = Some(
@@ -195,16 +198,39 @@ impl Material for Meteor {
     }
 }
 
+// Deform the shared vertices once so adjacent faces still meet exactly.
+// The silhouette stays inside the simulated radius and clears the shock.
+fn rock_mesh() -> Mesh {
+    let mut rock = Sphere::new(1.).mesh().ico(1).unwrap();
+    let bevy::mesh::VertexAttributeValues::Float32x3(points) =
+        rock.attribute_mut(Mesh::ATTRIBUTE_POSITION).unwrap()
+    else {
+        unreachable!()
+    };
+    for point in points {
+        let [x, y, z] = *point;
+        let relief = (8.1 * x + 3.7 * z).sin() * (4.6 * y + 1.8).sin();
+        *point = point.map(|v| v * (0.92 + 0.08 * relief));
+    }
+    rock.duplicate_vertices();
+    rock.compute_flat_normals();
+    // One fixed mineral shade per face, independent of view and GPU math.
+    let shades: Vec<_> = (0..rock.count_vertices())
+        .map(|i| {
+            let hash = (i as u32 / 3).wrapping_mul(0x9e37_79b9);
+            [hash as f32 / u32::MAX as f32, 0.]
+        })
+        .collect();
+    rock.with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, shades)
+}
+
 fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Meteor>>,
 ) {
-    let mut rock = Sphere::new(1.).mesh().ico(1).unwrap();
-    rock.duplicate_vertices();
-    rock.compute_flat_normals();
     for (mesh, layer) in [
-        (rock, 0.),
+        (rock_mesh(), 0.),
         (Mesh::from(Rectangle::new(2., 2.)), 1.),
         (shock::mesh(), 2.),
         (Mesh::from(Rectangle::default()), 3.),
@@ -265,7 +291,7 @@ fn draw(
             shock.gap_r as f32,
             shock.thickness_r as f32,
             view.gas_scale as f32,
-            0.,
+            shock.visibility as f32,
         );
         material.surface = light.surface.extend(f32::from(rock));
         material.gas = (light.head * shock.visibility as f32 * f32::from(gas))

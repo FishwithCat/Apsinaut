@@ -242,6 +242,12 @@ cargo run -- --offline --meteor-live
 cargo run -- --offline --capture-meteor
 ```
 
+Both playback modes use the [faceted amber effect](doc/METEOR_REALISM_PLAN.md#amber-rendering).
+For a bright crest, a three-layer wake and a remnant that cools to darkness,
+run `cargo run -- --offline --meteor --two-temperature --bloom`.
+Press **L** to see the glow against the night sky. Use **P**, then **]**
+to step through the brightest part of the flight around 6–8 s.
+
 Add `--two-temperature` to any of these commands to heat a 2 mm shell,
 conduct heat into the core and cool the surface as the body slows.
 The default keeps a uniform temperature. In both cases `temperature_k`
@@ -270,8 +276,10 @@ angles, pose and light CSVs, and linear GPU measurements.
 The [bow shock](doc/METEOR_REALISM_PLAN.md#phase-6-flow-and-geometry)
 follows the velocity through co-rotating air. Compare `optical-axial-gas.png`
 with `optical-downstream-gas.png` to see how the rock blocks the far side
-of the luminous layer. Speed and density control its visibility through
-synthetic thresholds.
+of the luminous layer. Inspect the triangular amber and ivory faces in
+`optical-detail.png` and `optical-detail-natural.png` at one fifth of the
+tracking range. Speed and density control visibility through synthetic
+thresholds.
 
 The [wake](doc/METEOR_REALISM_PLAN.md#phase-7-wake-model) rebuilds the
 last 16 ms of gas and cooling grains from the flight history. Compare

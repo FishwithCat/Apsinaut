@@ -195,6 +195,7 @@ pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
             for (suffix, angle) in [
                 ("oblique", Angle::Oblique),
                 ("axial", Angle::Axial),
+                ("detail", Angle::Detail),
                 ("wide", Angle::Wide),
             ] {
                 for studio in [true, false] {
