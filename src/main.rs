@@ -1,3 +1,4 @@
+mod atmospheric_effects;
 mod body;
 mod capture;
 mod celestial;
@@ -176,7 +177,10 @@ fn main() -> AppExit {
             interactive: capture.is_none(),
         })
         .add_plugins(lighting::LightingPlugin);
-    app.add_plugins(view::ViewPlugin);
+    app.add_plugins((
+        view::ViewPlugin,
+        atmospheric_effects::AtmosphericEffectsPlugin,
+    ));
     app.add_plugins((terrain::DistantTerrainPlugin, star::StarPlugin));
     for entry in body::BODIES {
         if let body::Renderer::Terrain { install, .. } = entry.renderer {

@@ -11,6 +11,21 @@ use bevy::{
 
 use crate::body::{BODIES, Body, SurfaceState};
 
+/// Origin for camera-relative geometry in the active body's rotating frame.
+/// Read after RenderSurface to include the current local ground offset.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct RenderOrigin<'w> {
+    pub body: Res<'w, Body>,
+    orbit: Res<'w, Orbit>,
+    surface: Res<'w, SurfaceState>,
+}
+
+impl RenderOrigin<'_> {
+    pub fn position_m(&self) -> DVec3 {
+        self.orbit.observer_m(&self.body, &self.surface)
+    }
+}
+
 pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {

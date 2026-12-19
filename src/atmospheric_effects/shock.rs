@@ -1,15 +1,22 @@
-//! Display-only bow shock. Length ratios are in current rock radii.
-//! The synthetic gates require only the exponential atmosphere's density
+//! Display-only bow shock. Length ratios are in reference radii.
+//! The synthetic gates require only local atmospheric density
 //! and the velocity through co-rotating air. See doc/METEOR_REALISM_PLAN.md.
-use super::DisplayPoint;
+use super::AtmosphericSample;
 use bevy::{
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 
+/// Minimum gap and thickness in reference radii, before rarefaction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShockConfig {
+    pub gap_r: f64,
+    pub thickness_r: f64,
+}
+
 pub struct Shock {
-    /// Upstream unit vector in Earth-fixed axes. Undefined flow uses +X
+    /// Upstream unit vector in body-fixed axes. Undefined flow uses +X
     /// only as a finite mesh basis, with the shock dark.
     pub nose: DVec3,
     pub visibility: f64,
@@ -18,7 +25,7 @@ pub struct Shock {
 }
 
 impl Shock {
-    pub fn new(p: DisplayPoint) -> Self {
+    pub fn new(p: AtmosphericSample, config: ShockConfig) -> Self {
         let speed = p.air_relative_velocity_m_s.length();
         let dense = smooth_gate(p.density_kg_m3, 1e-6, 1e-4);
         let fast = smooth_gate(speed, 350., 1_200.);
@@ -30,8 +37,8 @@ impl Shock {
                 .try_normalize()
                 .unwrap_or(DVec3::X),
             visibility: dense * fast,
-            gap_r: 0.10 + 0.10 * spread,
-            thickness_r: 0.32 + 0.20 * spread,
+            gap_r: config.gap_r + 0.10 * spread,
+            thickness_r: config.thickness_r + 0.20 * spread,
         }
     }
 }
@@ -97,32 +104,32 @@ pub(super) fn mesh() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::entry::Timeline;
+    use crate::{meteor::effects::SHOCK, simulation::entry::Timeline};
     use apsinaut_physics::meteor_entry::ThermalModel;
 
     #[test]
     fn visibility_requires_both_dense_air_and_speed() {
         let mut p = Timeline::new(false, ThermalModel::Ablation).point(6.65625);
-        let peak = Shock::new(p);
+        let peak = Shock::new(p.into(), SHOCK);
         assert_eq!(peak.visibility, 1.);
         // Unit-vector roundoff after normalization in f64.
         assert!((peak.nose.dot(p.air_relative_velocity_m_s.normalize()) - 1.).abs() < 1e-14);
 
         // Keep the optical proxy bright to test the independent display gates.
         p.density_kg_m3 = 0.;
-        assert_eq!(Shock::new(p).visibility, 0.);
+        assert_eq!(Shock::new(p.into(), SHOCK).visibility, 0.);
         p.density_kg_m3 = 5e-5;
-        let thin = Shock::new(p);
+        let thin = Shock::new(p.into(), SHOCK);
         assert!(thin.visibility > 0. && thin.visibility < 1.);
         assert!(thin.gap_r > peak.gap_r && thin.thickness_r > peak.thickness_r);
         p.density_kg_m3 = 1.225;
         p.air_relative_velocity_m_s = DVec3::Y * 775.;
         // Exact midpoint of the cubic speed ramp.
-        assert_eq!(Shock::new(p).visibility, 0.5);
-        assert_eq!(Shock::new(p).nose, DVec3::Y);
+        assert_eq!(Shock::new(p.into(), SHOCK).visibility, 0.5);
+        assert_eq!(Shock::new(p.into(), SHOCK).nose, DVec3::Y);
         for speed in [350., 140., 0.] {
             p.air_relative_velocity_m_s = DVec3::X * speed;
-            let slow = Shock::new(p);
+            let slow = Shock::new(p.into(), SHOCK);
             assert_eq!(slow.visibility, 0.);
             assert!(slow.nose.is_normalized());
         }
@@ -160,7 +167,7 @@ mod tests {
             .unwrap();
         let mut p = Timeline::new(false, ThermalModel::Ablation).point(5.);
         p.air_relative_velocity_m_s = DVec3::X * 20_000.;
-        let gap = Shock::new(p).gap_r as f32;
+        let gap = Shock::new(p.into(), SHOCK).gap_r as f32;
         // Move all sheets to the innermost possible boundary. Each face
         // plane then bounds its triangle's minimum distance from the origin.
         // The remaining positive axial offsets only increase that distance.

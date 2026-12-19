@@ -1,6 +1,6 @@
 //! Display distances measured downstream from the trailing pole in meters.
 //! The deposited energy, parcel lifetime and flight telemetry stay unchanged.
-use super::{DisplayPoint, Timeline};
+use super::{AtmosphericSample, FlightHistory, WakeConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Profile {
@@ -9,16 +9,16 @@ pub(super) struct Profile {
     pub grain_gain: f64,
 }
 
-// Short drag glow, then a longer plume fed by ablation. The reference
-// values set the art direction for the synthetic 1 m entry case.
-fn extent_m(power_w: f64, loss_kg_s: f64, speed_m_s: f64) -> f64 {
-    let glow = 6. * power_w / (power_w + 50e6);
-    let plume = 195. * ((power_w / 1.6e9) * (loss_kg_s / 650.)).sqrt();
-    (glow + plume) * (speed_m_s / 17_000.)
+// Short drag glow, then a longer plume fed by ablation. All powers are wake-only.
+fn extent_m(config: WakeConfig, power_w: f64, loss_kg_s: f64, speed_m_s: f64) -> f64 {
+    let glow = config.glow_m * power_w / (power_w + config.glow_power_w);
+    let plume =
+        config.plume_m * ((power_w / config.plume_power_w) * (loss_kg_s / config.loss_kg_s)).sqrt();
+    (glow + plume) * (speed_m_s / config.speed_m_s)
 }
 
 impl Profile {
-    pub fn sample(entry: &Timeline, head: DisplayPoint) -> Self {
+    pub fn sample(entry: &impl FlightHistory, head: AtmosphericSample, config: WakeConfig) -> Self {
         // Reconstruct from simulated time, including after a seek. Average
         // log distance over 0.5 s so ignition first grows through the close
         // view. Respond to changes in brightness faster (the last 125 ms).
@@ -26,15 +26,16 @@ impl Profile {
         let mut power = 0.;
         let mut loss = 0.;
         for i in 0..64 {
-            let p = entry.point(head.elapsed_s - (f64::from(i) + 0.5) / 128.);
+            let p = entry.sample(head.elapsed_s - (f64::from(i) + 0.5) / 128.);
             log_length += extent_m(
-                p.light.optical_proxy_w,
+                config,
+                p.wake_power_w,
                 p.mass_loss_rate_kg_s,
                 p.air_relative_velocity_m_s.length(),
             )
             .ln_1p();
             if i < 16 {
-                power += p.light.optical_proxy_w;
+                power += p.wake_power_w;
                 loss += p.mass_loss_rate_kg_s;
             }
         }
@@ -42,14 +43,19 @@ impl Profile {
         // Stay inside the available parcel history even under deceleration.
         let length_m = (log_length / 64.)
             .exp_m1()
-            .min(200.)
-            .min(speed * super::LIFETIME_S * 0.75);
+            .min(config.max_length_m)
+            .min(speed * config.lifetime_s * 0.75);
         // Clear the last trace of the plume in dark flight.
-        let visibility = ramp(speed, 350., 1_200.) * ramp(head.light.optical_proxy_w, 0.1e6, 1e6);
+        let visibility = ramp(speed, 350., 1_200.)
+            * ramp(
+                head.wake_power_w,
+                config.visibility_w[0],
+                config.visibility_w[1],
+            );
         let length_m = length_m * visibility;
         // Fade out a very short wake before its rings collapse into a disk.
         let visibility = visibility * ramp(length_m, 0.05, 0.3);
-        let gain = (power / 16. / head.light.optical_proxy_w.max(1.)).min(1.);
+        let gain = (power / 16. / head.wake_power_w.max(1.)).min(1.);
         let grain_gain = (loss / 16. / head.mass_loss_rate_kg_s.max(1e-6)).min(1.);
         Self {
             length_m: if visibility > 0. { length_m } else { 0. },
@@ -79,16 +85,17 @@ pub(super) fn tip(x: f64, time_s: f64, layer_end: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{meteor::effects::WAKE, simulation::entry::Timeline};
     use apsinaut_physics::meteor_entry::{STEP_S, ThermalModel};
 
     #[test]
     fn brighter_faster_and_more_ablative_entries_extend_the_wake() {
-        let baseline = extent_m(100e6, 10., 12_000.);
-        assert!(extent_m(200e6, 10., 12_000.) > baseline);
-        assert!(extent_m(100e6, 20., 12_000.) > baseline);
-        assert!(extent_m(100e6, 10., 18_000.) > baseline);
-        assert!(extent_m(100e6, 0., 12_000.) < baseline);
-        assert_eq!(extent_m(0., 10., 12_000.), 0.);
+        let baseline = extent_m(WAKE, 100e6, 10., 12_000.);
+        assert!(extent_m(WAKE, 200e6, 10., 12_000.) > baseline);
+        assert!(extent_m(WAKE, 100e6, 20., 12_000.) > baseline);
+        assert!(extent_m(WAKE, 100e6, 10., 18_000.) > baseline);
+        assert!(extent_m(WAKE, 100e6, 0., 12_000.) < baseline);
+        assert_eq!(extent_m(WAKE, 0., 10., 12_000.), 0.);
     }
 
     #[test]
@@ -99,7 +106,7 @@ mod tests {
                 .sample_times()
                 .find(|&t| entry.point(t).mass_loss_rate_kg_s > 0.)
                 .unwrap();
-            let length = |t| Profile::sample(&entry, entry.point(t)).length_m;
+            let length = |t| Profile::sample(&entry, entry.sample(t), WAKE).length_m;
             assert_eq!(length(0.), 0.);
             // Over two physics steps (about one 60 Hz frame) the tip should
             // advance less than one initial body diameter, even at ignition.

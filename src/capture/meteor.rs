@@ -1,10 +1,14 @@
 //! Fixed-exposure comparisons and independent GPU measurements on black.
 use super::Sequence;
 use crate::{
+    atmospheric_effects::{Shock, WakeLight},
     body::SurfaceState,
     celestial::SkyState,
     earth::BODY,
-    meteor::{Angle, Emission, Layer, MeteorView, Shock, WakeLight},
+    meteor::{
+        Angle, Emission, Layer, MeteorView,
+        effects::{SHOCK, WAKE},
+    },
     simulation::{
         SimulationClock,
         entry::{DisplayPoint, Timeline},
@@ -39,9 +43,9 @@ pub(super) struct Shot {
 const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m,wake_parcels,wake_grains,wake_emitted_w,core_temperature_k,thermal_model,gas_emitted_w";
 
 fn write_flow(file: &mut impl Write, entry: &Timeline, point: DisplayPoint, head_w: f64) -> f64 {
-    let wake = WakeLight::sample(entry, point.elapsed_s);
+    let wake = WakeLight::sample(entry, point.elapsed_s, WAKE);
     let [x, y, z] = point.air_relative_velocity_m_s.to_array();
-    let shock = Shock::new(point);
+    let shock = Shock::new(point.into(), SHOCK);
     let gas_emitted_w = head_w * shock.visibility + wake.power_w;
     writeln!(
         file,
@@ -101,7 +105,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
             p.air_relative_velocity_m_s.length(),
             p.mass_loss_rate_kg_s,
             p.light.optical_proxy_w,
-            WakeLight::display_length_m(entry, p)
+            WakeLight::display_length_m(entry, p.into(), WAKE)
         )
         .unwrap();
         write!(

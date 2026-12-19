@@ -1,11 +1,11 @@
 //! Three nested faceted shells close to the camera. Crossfade to sampled
-//! disks as the core approaches a pixel. All geometry uses Earth-fixed meters
+//! disks as the core approaches a pixel. All geometry uses body-fixed meters
 //! until the final subtraction of the camera origin.
 use super::{
-    DisplayPoint, Kind, Parcel,
+    AtmosphericSample, Kind, Parcel,
     profile::{Profile, tip},
 };
-use crate::earth::{BODY, RADIUS_M};
+use crate::body::Body;
 use bevy::{
     math::DVec3,
     mesh::{Indices, PrimitiveTopology},
@@ -18,6 +18,7 @@ const EXPANSION_M_S: f64 = 190.;
 type Ring = [DVec3; SIDES];
 
 struct Geometry {
+    body: Body,
     eye_m: DVec3,
     positions: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
@@ -30,7 +31,7 @@ impl Geometry {
         let i = self.positions.len() as u32;
         for point in [a, b, c] {
             self.positions
-                .push(BODY.render_position(point - self.eye_m).to_array());
+                .push(self.body.render_position(point - self.eye_m).to_array());
         }
         self.colors.extend([rgb.as_vec3().extend(0.).to_array(); 3]);
         self.uv.extend([[0., 0.]; 3]);
@@ -59,7 +60,7 @@ impl Geometry {
 
     fn disk(&mut self, p: &Parcel, age_s: f64, gain: f64, taper: f64) {
         const UNIT_W_M2: f64 = 8e6;
-        let center = BODY.render_position(p.center_m(age_s) - self.eye_m);
+        let center = self.body.render_position(p.center_m(age_s) - self.eye_m);
         let (radius_m, tint) = match p.kind {
             Kind::Gas => (
                 p.radius_m + EXPANSION_M_S * age_s,
@@ -72,8 +73,10 @@ impl Geometry {
         let rgb = (tint * (gain * p.power_w(age_s) / (area_m2 * UNIT_W_M2))).as_vec3();
         let i = self.positions.len() as u32;
         self.positions.extend([center.to_array(); 4]);
-        self.colors
-            .extend([rgb.extend((taper * radius_m / RADIUS_M) as f32).to_array(); 4]);
+        self.colors.extend(
+            [rgb.extend((taper * radius_m / self.body.radius_m) as f32)
+                .to_array(); 4],
+        );
         self.uv.extend([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]);
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
@@ -165,7 +168,7 @@ const PROFILE: [[f64; 3]; 4] = [
 
 fn root(
     geometry: &mut Geometry,
-    head: DisplayPoint,
+    head: AtmosphericSample,
     axis: DVec3,
     layer: usize,
     rgb: DVec3,
@@ -211,7 +214,7 @@ fn root(
 fn shells(
     geometry: &mut Geometry,
     gas: &[&Parcel],
-    head: DisplayPoint,
+    head: AtmosphericSample,
     axis: DVec3,
     gain: f64,
     length_m: f64,
@@ -304,9 +307,11 @@ fn shells(
 
 pub(super) fn build(
     parcels: &[Parcel],
-    head: DisplayPoint,
+    head: AtmosphericSample,
     eye_m: DVec3,
     profile: Profile,
+    lod_r: [f64; 2],
+    body: &Body,
 ) -> Option<Mesh> {
     let axis = head.air_relative_velocity_m_s.try_normalize()?;
     let pole = head.position_m - axis * head.radius_m;
@@ -314,9 +319,10 @@ pub(super) fn build(
         return None;
     }
     let range_r = eye_m.distance(head.position_m) / head.radius_m;
-    let far = ((range_r - 120.) / 180.).clamp(0., 1.);
+    let far = ((range_r - lod_r[0]) / (lod_r[1] - lod_r[0])).clamp(0., 1.);
     let disks = if far > 0. { parcels.len() } else { 0 };
     let mut geometry = Geometry {
+        body: *body,
         eye_m,
         positions: Vec::with_capacity(4 * disks),
         colors: Vec::with_capacity(4 * disks),
@@ -368,7 +374,12 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{meteor::wake::history, simulation::entry::Timeline};
+    use crate::{
+        atmospheric_effects::{FlightHistory, wake::history},
+        earth::BODY,
+        meteor::effects::WAKE,
+        simulation::entry::Timeline,
+    };
     use apsinaut_physics::meteor_entry::ThermalModel;
     use bevy::mesh::VertexAttributeValues;
 
@@ -380,7 +391,7 @@ mod tests {
         // This crosses multiple 0.14 m deposit boundaries and an RK step.
         for i in -50..=50 {
             let t = 6.6875 + f64::from(i) * 1e-6;
-            let parcels = history(&entry, t);
+            let parcels = history(&entry, t, WAKE);
             let gas: Vec<_> = parcels
                 .iter()
                 .rev()
@@ -399,11 +410,19 @@ mod tests {
     #[test]
     fn lod_crossfade_preserves_both_meshes_at_half_gain() {
         let entry = Timeline::new(false, ThermalModel::Ablation);
-        let head = entry.point(6.65625);
-        let parcels = history(&entry, head.elapsed_s);
+        let head = entry.sample(6.65625);
+        let parcels = history(&entry, head.elapsed_s, WAKE);
         let colors = |range_r: f64| {
             let eye = head.position_m - DVec3::Y * (range_r * head.radius_m);
-            let mesh = build(&parcels, head, eye, Profile::sample(&entry, head)).unwrap();
+            let mesh = build(
+                &parcels,
+                head,
+                eye,
+                Profile::sample(&entry, head, WAKE),
+                WAKE.lod_r,
+                &BODY,
+            )
+            .unwrap();
             let VertexAttributeValues::Float32x4(rgb) =
                 mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
             else {

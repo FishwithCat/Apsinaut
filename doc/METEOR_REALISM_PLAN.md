@@ -19,6 +19,67 @@ Phase 3 flight. Then compare old and new renders at fixed exposure. Change
 the thermal solver last so that the first visual comparisons use identical
 positions, radii and masses.
 
+## Reusing the entry effects
+
+The [shared renderer](../src/atmospheric_effects.rs) draws an additive
+bow shock and a fading wake for each entity with `AtmosphericEffects`.
+The [meteor adapter](../src/meteor/effects.rs) assigns 75% of the optical
+proxy to the head and 25% to the wake. It scales the wake power thresholds
+by that same fraction. The rock, its graybody surface, the crossing marker,
+the tracking camera and the replay clock stay in the meteor scene.
+
+To add another source, implement `FlightHistory` on its trajectory type.
+Provide interpolated samples and the original accepted segments with stable
+indices. Retain at least the longer of the 0.5 s profile window and the
+configured parcel lifetime, plus bracketing samples. Clamp reads before
+birth to the first sample. Use seconds since the trajectory's own epoch,
+body-fixed positions in meters and air-relative velocities in m/s in the
+same axes. The origin is the active planet center, with +Y north, +Z at
+zero longitude on the equator and +X at 90° east.
+
+Attach `AtmosphericEffects::default()` to the source. In a producer system
+ordered before `DrawAtmosphericEffects` in `Update`, replace the component
+when the interpolated time, trajectory or settings change.
+
+```rust
+*effects = AtmosphericEffects::sample(history, elapsed_s, config);
+```
+
+Supply independent head and wake powers in watts. Set `config.shock` or
+`config.wake` to `None` to disable a layer. A non-ablating vehicle can set
+mass loss and ejecta power to zero, disable grains and tune `glow_m` and
+`glow_power_w` for its gas wake. The [material systems](../src/atmospheric_effects/material.rs)
+create two children with the source's initial render layers. Only the
+static cap mesh is shared. Removing the component releases both draws.
+Camera motion rebuilds camera-relative geometry from the same deposits.
+
+The current envelope follows the air-relative velocity and uses one
+reference radius. Its shoulder shape, palette and cooling times still
+describe the amber effect. An asymmetric heat shield at angle of attack
+will need a body attitude and a different envelope. The renderer supplies
+no lift, ablation physics or calibrated plasma emission.
+
+### Shared renderer verification
+
+Run `cargo test --bin apsinaut atmospheric_effects` for deposit energy,
+replay, LOD and entity isolation. Two synthetic tracks at 50 km altitude
+use perpendicular air-relative velocities of 7,800 and 4,500 m/s and a
+fixed camera 20 m above the first track. The test changes one source's
+layers at the same instant, removes its component, moves the camera and
+despawns the other source. A separate check changes the glow length
+without ablation and disables grains during mass loss.
+
+Run `cargo test --test meteor --test moon -- --ignored --test-threads=1`
+for fixed GPU views. Against the pre-extraction build at `942b88c`, both
+meteor thermal models produced identical bytes in all 136 CSVs and 121
+of 122 PNGs. In the remaining default `optical-wide-natural` frame
+(6.65625 s, 10× range, 42° vertical field of view), the red channel at
+(384, 142) changed from 129 to 128. The isolated wake matched exactly.
+With no sources, the 13 lunar globe and landing images matched the
+previous local captures, including orbit, approach and touchdown at
+20.08° W, 9.62° N. Bevy logged unresolved atmosphere imports at lunar
+startup. The fixed views showed no visible regression.
+
 ## Amber rendering
 
 The game uses a stylized palette at the same fixed exposure. The renderer
@@ -31,7 +92,7 @@ underlying model before these effects.
   The [material](../assets/shaders/meteor.wesl) grades graybody emission
   toward orange on windward faces. As shock visibility falls, the surface
   returns to a residual glow governed by temperature.
-- The [shock](../src/meteor/shock.rs) retains the Phase 6 flow, gap and
+- The [shock](../src/atmospheric_effects/shock.rs) retains the Phase 6 flow, gap and
   thickness. Four sheets each use six octagonal rings at intervals of
   0.48 rock radii. Adjacent rings turn by half a side (π/8 radians).
   Each triangle uses a single flow-frame normal and an emission weight
@@ -39,7 +100,7 @@ underlying model before these effects.
   radial factor is `exp(−1.95 s²)`. The steeper falloff keeps the broad
   outer faces translucent over the rock. Two amber sheets lead into an
   ivory crest and copper rim.
-- The [near wake](../src/meteor/wake/mesh.rs) groups gas by age into
+- The [near wake](../src/atmospheric_effects/wake/mesh.rs) groups gas by age into
   100 µs intervals. Each section uses the duration-weighted center and
   expanding radius. Its brightness uses the power per 100 µs of release
   divided by radius squared and a 50 MW/m² display scale. Three seven-sided
@@ -61,7 +122,7 @@ underlying model before these effects.
 
 ### Wake length
 
-The [display profile](../src/meteor/wake/profile.rs) measures distance
+The [display profile](../src/atmospheric_effects/wake/profile.rs) measures distance
 from the trailing pole along the axis opposite air-relative motion.
 Drag alone produces a short glow. Ablation adds a plume proportional
 to the square root of optical power times mass loss rate. Airspeed
@@ -414,12 +475,12 @@ pointed the other way and kept only the length of the previous 80 ms
 chord, capped at 16 m. At zero speed the head goes dark and the mesh
 uses +X as a fallback axis. Phase 7 lets previous deposits keep fading.
 
-The [shock mesh](../src/meteor/shock.rs) uses 16 nested, double-sided
+The [shock mesh](../src/atmospheric_effects/shock.rs) uses 16 nested, double-sided
 sheets. Each has 16 sides and ten rings spaced 0.3 rock radii apart.
 In units of the current radius, let `s` be distance from the flow axis
 and `z` distance upstream from the center. The innermost gas boundary
 has a nose gap `g` above the rock. The outer shock is another `h` farther
-upstream. For sheet `i` from 0 to 15, the [shader](../assets/shaders/meteor.wesl)
+upstream. For sheet `i` from 0 to 15, the [shader](../assets/shaders/atmospheric_effects.wesl)
 places vertices at
 
 ```text
@@ -513,7 +574,7 @@ trail across the jump. Check a wider view for abrupt cutoffs.
 
 ### Phase 7 wake model
 
-The [wake](../src/meteor/wake.rs) rebuilds the last **16 ms** from
+The [wake](../src/atmospheric_effects/wake.rs) rebuilds the last **16 ms** from
 [accepted segments](../src/simulation/entry.rs) at the playhead. Each
 segment uses its actual duration and Earth-fixed endpoints. Divide it
 into equal cells no longer than 0.14 m or 40 µs, whichever is stricter.
@@ -563,7 +624,7 @@ and replaces the meteor layers with the crossing marker.
 
 ### Phase 7 measurements
 
-Run `cargo test --bin apsinaut meteor::wake -- --nocapture` to repeat
+Run `cargo test --bin apsinaut atmospheric_effects::wake -- --nocapture` to repeat
 the energy and replay checks. At the baseline 1/128 s step, the wake
 received **838.658385 MJ**. The test integrates emitted power at render
 times by trapezoids, including the remaining fade through 16 ms after

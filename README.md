@@ -234,6 +234,11 @@ leave the trajectory unchanged. Playback uses the constant curve for gas
 and wake light. The rock reflects light and emits from its surface
 temperature using three visible graybody bands.
 
+The [shared atmospheric effects](doc/METEOR_REALISM_PLAN.md#reusing-the-entry-effects)
+take a flight history and separate head and wake powers per entity.
+The [meteor preset](src/meteor/effects.rs) defines the light split,
+ablation plume, grain switch and LOD ranges used in these captures.
+
 Replay the default trajectory in Bevy or integrate the same case live.
 
 ```sh

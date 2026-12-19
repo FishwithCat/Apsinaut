@@ -3,19 +3,28 @@
 mod mesh;
 mod profile;
 
-use super::{
-    DisplayPoint, Layer, MeteorView,
-    emission::{WAKE_FRACTION, gas_tint},
-};
-use crate::{
-    body::SurfaceState,
-    earth::BODY,
-    simulation::{SimulationClock, entry::Timeline},
-    view::Orbit,
-};
+use super::{AtmosphericSample, FlightHistory, gas_tint};
+use crate::body::Body;
 use bevy::{math::DVec3, prelude::*};
 
-const LIFETIME_S: f64 = 0.016;
+/// Positive reference scales for a short gas glow and an ablation plume.
+/// The visibility and LOD pairs are increasing start/end thresholds in
+/// wake watts and camera range divided by the source radius, respectively.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WakeConfig {
+    pub grains: bool,
+    pub lifetime_s: f64,
+    pub glow_m: f64,
+    pub glow_power_w: f64,
+    pub plume_m: f64,
+    pub plume_power_w: f64,
+    pub loss_kg_s: f64,
+    pub speed_m_s: f64,
+    pub max_length_m: f64,
+    pub visibility_w: [f64; 2],
+    pub lod_r: [f64; 2],
+}
+
 const SPACING_M: f64 = 0.14;
 const MAX_INTERVAL_S: f64 = 0.00004;
 
@@ -28,9 +37,10 @@ enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Parcel {
     kind: Kind,
+    lifetime_s: f64,
     birth_s: f64,
     duration_s: f64,
-    // Earth-centered and co-rotating, +X east at Greenwich, +Y north.
+    // Planet-centered and co-rotating, +X east at the prime meridian, +Y north.
     position_m: DVec3,
     velocity_m_s: DVec3,
     radius_m: f64,
@@ -49,7 +59,7 @@ impl Parcel {
     }
 
     fn power_w(&self, age_s: f64) -> f64 {
-        if !(0.0..LIFETIME_S).contains(&age_s) {
+        if !(0.0..self.lifetime_s).contains(&age_s) {
             return 0.;
         }
         let cooling_s = match self.kind {
@@ -57,8 +67,8 @@ impl Parcel {
             Kind::Grain => 0.0009,
         };
         // Shift the decay to reach zero at expiry. Its integral is energy_j.
-        let end = (-LIFETIME_S / cooling_s).exp();
-        let area_s = cooling_s * (1. - end) - LIFETIME_S * end;
+        let end = (-self.lifetime_s / cooling_s).exp();
+        let area_s = cooling_s * (1. - end) - self.lifetime_s * end;
         self.energy_j * ((-age_s / cooling_s).exp() - end) / area_s
     }
 }
@@ -75,9 +85,10 @@ fn transverse_direction(forward: DVec3, index: usize, cell: usize) -> DVec3 {
 
 fn deposit(
     index: usize,
-    a: DisplayPoint,
-    b: DisplayPoint,
+    a: AtmosphericSample,
+    b: AtmosphericSample,
     now_s: f64,
+    config: WakeConfig,
     spacing_m: f64,
     parcels: &mut Vec<Parcel>,
 ) {
@@ -94,19 +105,19 @@ fn deposit(
         }
         let mid = (start + end) * 0.5;
         let birth_s = a.elapsed_s + mid;
-        if now_s - birth_s >= LIFETIME_S {
+        if now_s - birth_s >= config.lifetime_s {
             continue;
         }
         let f = mid / dt;
         // Midpoint power integrates a linear ramp exactly, including the
         // partial cell at the playhead. Never multiply by frame duration.
-        let power = mix(a.light.optical_proxy_w, b.light.optical_proxy_w, f);
-        let energy_j = power * WAKE_FRACTION * (end - start);
+        let power = mix(a.wake_power_w, b.wake_power_w, f);
+        let energy_j = power * (end - start);
         if energy_j <= 0. {
             continue;
         }
-        let loss = mix(a.light.loss_proxy_w, b.light.loss_proxy_w, f);
-        let ejecta = mix(a.light.ejecta_power_w, b.light.ejecta_power_w, f);
+        let loss = mix(a.loss_proxy_w, b.loss_proxy_w, f);
+        let ejecta = mix(a.ejecta_power_w, b.ejecta_power_w, f);
         let velocity = a
             .air_relative_velocity_m_s
             .lerp(b.air_relative_velocity_m_s, f);
@@ -117,6 +128,7 @@ fn deposit(
         let transverse = velocity.length() * transverse_direction(forward, index, i);
         let mut gas = Parcel {
             kind: Kind::Gas,
+            lifetime_s: config.lifetime_s,
             birth_s,
             duration_s: end - start,
             position_m: a.position_m.lerp(b.position_m, f) - radius_m * forward,
@@ -127,11 +139,13 @@ fn deposit(
         };
         // Sparse visual tracers take a share of the existing ejecta light.
         // Absolute segment and cell indices make the spray seek-independent.
-        if (i + index).is_multiple_of(16)
+        if config.grains
+            && (i + index).is_multiple_of(16)
             && mix(a.mass_loss_rate_kg_s, b.mass_loss_rate_kg_s, f) > 0.
+            && loss > 0.
             && ejecta > 0.
         {
-            let share = energy_j * 0.02 * ejecta / loss;
+            let share = energy_j * 0.02 * ejecta.min(loss) / loss;
             parcels.push(Parcel {
                 kind: Kind::Grain,
                 velocity_m_s: 0.94 * velocity + 0.10 * transverse,
@@ -146,10 +160,10 @@ fn deposit(
     }
 }
 
-fn history(entry: &Timeline, now_s: f64) -> Vec<Parcel> {
+fn history(entry: &impl FlightHistory, now_s: f64, config: WakeConfig) -> Vec<Parcel> {
     let mut parcels = Vec::new();
-    for (index, a, b) in entry.segments(now_s - LIFETIME_S, now_s) {
-        deposit(index, a, b, now_s, SPACING_M, &mut parcels);
+    for (index, a, b) in entry.segments(now_s - config.lifetime_s, now_s) {
+        deposit(index, a, b, now_s, config, SPACING_M, &mut parcels);
     }
     parcels
 }
@@ -164,13 +178,17 @@ pub struct WakeLight {
 
 impl WakeLight {
     /// Artistic extent from the trailing pole, before occlusion and exposure.
-    pub fn display_length_m(entry: &Timeline, head: DisplayPoint) -> f64 {
-        profile::Profile::sample(entry, head).length_m
+    pub fn display_length_m(
+        entry: &impl FlightHistory,
+        head: AtmosphericSample,
+        config: WakeConfig,
+    ) -> f64 {
+        profile::Profile::sample(entry, head, config).length_m
     }
 
-    pub fn sample(entry: &Timeline, now_s: f64) -> Self {
+    pub fn sample(entry: &impl FlightHistory, now_s: f64, config: WakeConfig) -> Self {
         let mut light = Self::default();
-        for p in history(entry, now_s) {
+        for p in history(entry, now_s, config) {
             light.parcels += 1;
             light.grains += usize::from(p.kind == Kind::Grain);
             light.power_w += p.power_w(now_s - p.birth_s);
@@ -179,53 +197,53 @@ impl WakeLight {
     }
 }
 
-#[derive(Component, Default)]
-pub(super) struct Wake {
-    last: Option<(f64, DVec3)>,
+pub(super) struct WakeFrame {
+    parcels: Vec<Parcel>,
+    profile: profile::Profile,
+    lod_r: [f64; 2],
 }
 
-pub(super) fn draw(
-    view: Res<MeteorView>,
-    clock: Res<SimulationClock>,
-    time: Res<Time<Fixed>>,
-    orbit: Res<Orbit>,
-    surface: Res<SurfaceState>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    wake: Single<(&Mesh3d, &mut Visibility, &mut Wake)>,
-) {
-    let (handle, mut visibility, mut wake) = wake.into_inner();
-    let entry = clock.entry().unwrap();
-    let t = entry.time(time.overstep_fraction_f64());
-    let p = entry.point(t);
-    if !matches!(view.layer, Layer::Combined | Layer::Wake) || p.height_m <= p.radius_m || t == 0. {
-        *visibility = Visibility::Hidden;
-        return;
+impl WakeFrame {
+    pub fn sample(
+        entry: &impl FlightHistory,
+        head: AtmosphericSample,
+        config: WakeConfig,
+    ) -> Option<Self> {
+        let profile = profile::Profile::sample(entry, head, config);
+        if profile.length_m <= 0. || profile.gain <= 0. {
+            return None;
+        }
+        let parcels = history(entry, head.elapsed_s, config);
+        (!parcels.is_empty()).then_some(Self {
+            parcels,
+            profile,
+            lod_r: config.lod_r,
+        })
     }
-    let eye = orbit.observer_m(&BODY, &surface);
-    if wake.last != Some((t, eye)) {
-        let parcels = history(entry, t);
-        let Some(mesh) = mesh::build(&parcels, p, eye, profile::Profile::sample(entry, p)) else {
-            *visibility = Visibility::Hidden;
-            return;
-        };
-        *meshes.get_mut(handle).unwrap() = mesh;
-        wake.last = Some((t, eye));
+
+    pub fn mesh(&self, head: AtmosphericSample, eye_m: DVec3, body: &Body) -> Option<Mesh> {
+        mesh::build(&self.parcels, head, eye_m, self.profile, self.lod_r, body)
     }
-    *visibility = Visibility::Inherited;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apsinaut_physics::meteor_entry::STEP_S;
-    use apsinaut_physics::meteor_entry::ThermalModel;
+    use crate::{
+        earth::BODY,
+        meteor::effects::{WAKE, WAKE_FRACTION},
+        simulation::{SimulationClock, entry::Timeline},
+    };
+    use apsinaut_physics::meteor_entry::{STEP_S, ThermalModel};
+
+    const LIFETIME_S: f64 = WAKE.lifetime_s;
 
     const PEAK_S: f64 = 6.65625;
 
     #[test]
     fn isolated_deposits_fade_and_expire() {
         let replay = Timeline::new(false, ThermalModel::Ablation);
-        let pulse = history(&replay, PEAK_S);
+        let pulse = history(&replay, PEAK_S, WAKE);
         for kind in [Kind::Gas, Kind::Grain] {
             let p = pulse.iter().find(|p| p.kind == kind).unwrap();
             assert_eq!(p.power_w(-STEP_S), 0.);
@@ -242,10 +260,14 @@ mod tests {
             let first = p.center_m(0.001);
             assert!(first.distance(p.position_m) > first.distance(p.center_m(0.002)));
         }
-        assert!(history(&replay, 5.).iter().all(|p| p.kind == Kind::Gas));
+        assert!(
+            history(&replay, 5., WAKE)
+                .iter()
+                .all(|p| p.kind == Kind::Gas)
+        );
         let end = replay.capture_times()[2];
-        assert!(!history(&replay, end).is_empty());
-        assert!(history(&replay, end + LIFETIME_S).is_empty());
+        assert!(!history(&replay, end, WAKE).is_empty());
+        assert!(history(&replay, end + LIFETIME_S, WAKE).is_empty());
     }
 
     #[test]
@@ -262,7 +284,7 @@ mod tests {
                     * 0.5;
                 for spacing in [SPACING_M, SPACING_M * 0.5] {
                     let mut parcels = Vec::new();
-                    deposit(0, a, b, t, spacing, &mut parcels);
+                    deposit(0, a.into(), b.into(), t, WAKE, spacing, &mut parcels);
                     let energy: f64 = parcels.iter().map(|p| p.energy_j).sum();
                     // Summing up to 2,100 f64 midpoint weights, including
                     // the grain split, permits 1e-12 relative roundoff.
@@ -276,8 +298,8 @@ mod tests {
     #[test]
     fn live_clock_rates_reproduce_recorded_parcels() {
         let replay = Timeline::new(false, ThermalModel::Ablation);
-        let expected = history(&replay, PEAK_S);
-        let profile = profile::Profile::sample(&replay, replay.point(PEAK_S));
+        let expected = history(&replay, PEAK_S, WAKE);
+        let profile = profile::Profile::sample(&replay, replay.sample(PEAK_S), WAKE);
         let mut app = App::new();
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
@@ -298,8 +320,11 @@ mod tests {
             // that single tick spans the whole flight. Require exact replay.
             let fraction = (PEAK_S - live.time(0.)) / tick_s;
             assert_eq!(live.time(fraction), PEAK_S);
-            assert_eq!(history(live, live.time(fraction)), expected);
-            assert_eq!(profile::Profile::sample(live, live.point(PEAK_S)), profile);
+            assert_eq!(history(live, live.time(fraction), WAKE), expected);
+            assert_eq!(
+                profile::Profile::sample(live, live.sample(PEAK_S), WAKE),
+                profile
+            );
         }
     }
 
@@ -309,7 +334,7 @@ mod tests {
         let mut clock = SimulationClock::at(BODY.start_utc, false).unwrap();
         clock.start_entry(true, ThermalModel::Ablation);
         let t = PEAK_S - 0.00123;
-        let expected = history(&replay, t);
+        let expected = history(&replay, t, WAKE);
         assert!(
             expected
                 .iter()
@@ -323,7 +348,7 @@ mod tests {
         let mut jump = |to: f64, pause: bool| {
             clock.retime(1., to - clock.entry().unwrap().time(1.), pause);
             let live = clock.entry().unwrap();
-            history(live, live.time(0.5))
+            history(live, live.time(0.5), WAKE)
         };
         // Identical checkpoints and cell indices must reproduce even the
         // partial deposit, grain velocity and birth position bit for bit.
@@ -349,7 +374,7 @@ mod tests {
             let mut energy = 0.;
             for frame in 1.. {
                 let t = (frame as f64 / hz as f64).min(end + LIFETIME_S);
-                let power = WakeLight::sample(&replay, t).power_w;
+                let power = WakeLight::sample(&replay, t, WAKE).power_w;
                 energy += 0.5 * (previous_w + power) * (t - previous);
                 if t == end + LIFETIME_S {
                     break;

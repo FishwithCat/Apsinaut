@@ -1,6 +1,6 @@
 //! Display-only light sources. All RGB values are linear before exposure.
 //! See doc/METEOR_REALISM_PLAN.md for the synthetic power scales and bands.
-use super::DisplayPoint;
+use super::{AtmosphericSample, DisplayPoint};
 use apsinaut_physics::meteor_entry::EMISSIVITY;
 use bevy::math::{DVec3, Vec3};
 use std::f64::consts::PI;
@@ -23,38 +23,27 @@ fn visible_exitance(temperature_k: f64) -> DVec3 {
     DVec3::new(band(600), band(500), band(400))
 }
 
-pub(super) const WAKE_FRACTION: f64 = 0.25;
-
-// Mix atmospheric and ablated-vapor colors at the time of emission.
-pub(super) fn gas_tint(loss_w: f64, ejecta_w: f64) -> DVec3 {
-    let vapor = if loss_w > 0. { ejecta_w / loss_w } else { 0. };
-    DVec3::new(0.48, 0.74, 1.).lerp(DVec3::new(1., 0.46, 0.14), vapor)
-}
-
 pub struct Emission {
     pub surface_w: f64,
     pub head_w: f64,
     pub wake_w: f64,
     pub surface: Vec3,
-    pub head: Vec3,
 }
 
 impl Emission {
     pub fn new(point: DisplayPoint, gas_scale: f64) -> Self {
         const SURFACE_UNIT_W_M2: f64 = 5_000.;
-        const GAS_UNIT_W: f64 = 50e6;
         let bands = visible_exitance(point.surface_temperature_k);
-        let light = point.light;
-        let tint = gas_tint(light.loss_proxy_w, light.ejecta_power_w);
-        let gas_w = gas_scale * light.optical_proxy_w;
-        let head_w = (1. - WAKE_FRACTION) * gas_w;
+        let sample = AtmosphericSample::from(point);
+        let gas_w = gas_scale * point.light.optical_proxy_w;
+        let head_w = sample.head_power_w * gas_scale;
+        // Match the original CSV subtraction, down to the last rounded bit.
         let wake_w = gas_w - head_w;
         Self {
             surface_w: 4. * PI * point.radius_m.powi(2) * bands.element_sum(),
             head_w,
             wake_w,
             surface: (bands / SURFACE_UNIT_W_M2).as_vec3(),
-            head: (tint * (head_w / GAS_UNIT_W)).as_vec3(),
         }
     }
 }
@@ -81,14 +70,14 @@ mod tests {
         let hot = Emission::new(p, 1.);
         p.surface_temperature_k = 250.;
         let cold = Emission::new(p, 1.);
-        assert_eq!(hot.head, cold.head);
+        assert_eq!(hot.head_w, cold.head_w);
         assert_eq!(hot.wake_w, cold.wake_w);
         p.surface_temperature_k = 2000.;
         p.light.loss_proxy_w = 0.;
         p.light.ejecta_power_w = 0.;
         p.light.optical_proxy_w = 0.;
         let residual = Emission::new(p, 1.);
-        assert_eq!(residual.head, Vec3::ZERO);
+        assert_eq!(residual.head_w, 0.);
         assert_eq!(residual.wake_w, 0.);
         assert_eq!(residual.surface, hot.surface);
         assert!(residual.surface_w > 0.);
@@ -104,7 +93,7 @@ mod tests {
             assert!(((light.head_w + light.wake_w) / p.light.optical_proxy_w - 1.).abs() < 1e-12);
             // Multiplication by two is exact for these normal binary floats.
             let doubled = Emission::new(p, 2.);
-            assert_eq!(doubled.head, light.head * 2.);
+            assert_eq!(doubled.head_w, light.head_w * 2.);
             assert_eq!(doubled.wake_w, light.wake_w * 2.);
             assert_eq!(doubled.surface, light.surface);
         }
