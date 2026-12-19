@@ -1,26 +1,39 @@
-//! One selected body per scene. A renderer can install the shared terrain
-//! pipeline or supply its own systems and materials (e.g. an emitting star).
-use bevy::{math::DVec3, prelude::*};
+//! Catalog order defines the common slot used by the scene, GPU and telescope.
+use apsinaut_physics::BodyId;
+use bevy::{
+    math::{DMat3, DVec3},
+    prelude::*,
+};
 
-const BODIES: [Body; 2] = [crate::earth::BODY, crate::moon::BODY];
+pub const BODIES: &[Body] = &[crate::earth::BODY, crate::moon::BODY, crate::sun::BODY];
+
+#[derive(Clone, Copy)]
+pub enum Renderer {
+    Terrain {
+        globe: &'static [u8],
+        install: fn(&mut App),
+    },
+    Star(crate::star::StarStyle),
+}
 
 /// Consume the scene selector before parsing positional coordinates.
 pub fn select(args: &mut Vec<String>) -> Result<Body, String> {
     let selector = |arg: &String| arg == "--body" || arg.starts_with("--body=");
     let Some(i) = args.iter().position(selector) else {
-        return Ok(crate::earth::BODY);
+        return Ok(BODIES[0]);
     };
     let (name, count) = match args[i].strip_prefix("--body=") {
         Some(name) => (name, 1),
         None => (args.get(i + 1).map_or("", String::as_str), 2),
     };
     let body = BODIES
-        .into_iter()
+        .iter()
+        .copied()
         .find(|b| name.eq_ignore_ascii_case(b.name))
         .ok_or_else(|| {
             format!(
                 "Expected --body followed by one of {}",
-                BODIES.map(|b| b.name).join(", ")
+                BODIES.iter().map(|b| b.name).collect::<Vec<_>>().join(", ")
             )
         })?;
     args.drain(i..i + count);
@@ -39,16 +52,29 @@ pub struct Body {
     pub start_utc: &'static str,
     pub globe_shots: &'static [crate::capture::GlobeShot],
     pub atmosphere: bool,
-    pub frame: apsinaut_physics::SurfaceFrame,
-    pub install: fn(&mut App),
+    pub id: BodyId,
+    /// J2000 inertial to local axes, at simulation seconds since J2000 noon UTC.
+    pub rotation: fn(f64) -> DMat3,
+    pub renderer: Renderer,
+    pub telescope_fov: f32,
 }
 
 impl Body {
-    pub fn companion(&self) -> Body {
-        match self.frame {
-            apsinaut_physics::SurfaceFrame::Earth => crate::moon::BODY,
-            apsinaut_physics::SurfaceFrame::Moon => crate::earth::BODY,
-        }
+    pub fn is_star(&self) -> bool {
+        matches!(self.renderer, Renderer::Star(_))
+    }
+
+    pub fn targets(&self) -> impl Iterator<Item = (usize, &'static Body)> + use<> {
+        let id = self.id;
+        BODIES.iter().enumerate().filter(move |(_, b)| b.id != id)
+    }
+
+    /// Repeat the same tracking key to visit all bodies of that class.
+    pub fn next_target(&self, current: Option<usize>, stars: bool) -> Option<usize> {
+        let after = current.filter(|&i| BODIES[i].is_star() == stars);
+        self.targets()
+            .find(|&(i, b)| b.is_star() == stars && after.is_none_or(|j| i > j))
+            .map(|(i, _)| i)
     }
 
     /// Body-centered, body-fixed meters. Longitudes and latitudes in radians,
@@ -93,9 +119,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tracking_visits_each_registered_target_except_the_observer() {
+        for observer in BODIES {
+            let mut seen = Vec::new();
+            for stars in [true, false] {
+                let mut current = None;
+                while let Some(i) = observer.next_target(current, stars) {
+                    assert_ne!(BODIES[i].id, observer.id);
+                    assert_eq!(BODIES[i].is_star(), stars);
+                    assert!(!seen.contains(&i));
+                    seen.push(i);
+                    current = Some(i);
+                }
+            }
+            assert_eq!(seen.len(), BODIES.len() - 1);
+        }
+    }
+
+    #[test]
     fn scene_selection_preserves_coordinates_and_rejects_ambiguity() {
         let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         assert_eq!(select(&mut args("app")).unwrap().name, "Earth");
+        assert!(select(&mut args("app --body sun")).unwrap().is_star());
         let mut lunar = args("app --land -20.08 9.62 --body moon");
         assert_eq!(select(&mut lunar).unwrap().name, "Moon");
         assert_eq!(lunar, args("app --land -20.08 9.62"));

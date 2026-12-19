@@ -1,6 +1,6 @@
 pub(crate) mod dem;
 use crate::{
-    body::{Body, SurfaceState},
+    body::{Body, Renderer, SurfaceState},
     lighting::Lighting,
     terrain::{self, Terrain, smooth},
 };
@@ -19,10 +19,15 @@ pub const BODY: Body = Body {
     start_utc: "2026-03-23T03:00:00Z",
     globe_shots: &GLOBE_SHOTS,
     atmosphere: true,
-    frame: apsinaut_physics::SurfaceFrame::Earth,
-    install: |app| {
-        dem::overview_cells();
-        terrain::install::<dem::Stream>(app);
+    id: apsinaut_physics::BodyId::Earth,
+    rotation: |s| apsinaut_physics::SurfaceFrame::Earth.rotation(s),
+    telescope_fov: 5_f32.to_radians(),
+    renderer: Renderer::Terrain {
+        globe: dem::Stream::GLOBE,
+        install: |app| {
+            dem::overview_cells();
+            terrain::install::<dem::Stream>(app);
+        },
     },
 };
 

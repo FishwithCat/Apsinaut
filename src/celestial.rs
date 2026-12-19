@@ -1,46 +1,72 @@
 //! Presentation of the interpolated orbital state in the selected surface frame.
-use crate::body::Body;
+use crate::body::{BODIES, Body};
 use crate::simulation::{J2000_UNIX, SimulationClock};
-use apsinaut_physics::{BodyId, SolarSystem};
+use apsinaut_physics::SolarSystem;
 use bevy::{
     math::{DMat3, DVec3},
     prelude::*,
 };
 use chrono::{DateTime, Utc};
 
+pub struct Pose {
+    /// Relative to the observer body's center, in meters and scene axes.
+    pub center_m: DVec3,
+    /// Local surface axes to scene axes.
+    pub basis: DMat3,
+}
+
 #[derive(Resource)]
 pub struct SkyState {
-    /// Centers in meters from the active body, expressed in its fixed axes.
-    pub sun_m: DVec3,
-    pub companion_m: DVec3,
-    /// Rotation from the companion's fixed frame into the active frame.
-    pub companion_rotation: DMat3,
+    pub poses: Vec<Pose>,
+    pub active: usize,
+    pub source: usize,
     pub fixed_to_inertial: DMat3,
     pub studio: bool,
-    seconds: f64,
+    pub seconds: f64,
 }
 
 impl SkyState {
     fn new(body: &Body, system: &SolarSystem, studio: bool) -> Self {
         let seconds = system.seconds();
-        let companion = body.companion();
-        let origin = system.state(body.frame.body()).position_m;
-        let fixed = body.frame.rotation(seconds);
-        let relative = |id| fixed * (system.state(id).position_m - origin);
+        let origin = system.state(body.id).position_m;
+        // Terrain cameras turn with the surface. A stellar orbit uses fixed
+        // axes so the rotating photosphere moves beneath the observer.
+        let fixed = (body.rotation)(if body.is_star() { 0. } else { seconds });
+        let poses = BODIES
+            .iter()
+            .map(|entry| Pose {
+                center_m: fixed * (system.state(entry.id).position_m - origin),
+                basis: fixed * (entry.rotation)(seconds).transpose(),
+            })
+            .collect();
         Self {
-            sun_m: relative(BodyId::Sun),
-            companion_m: relative(companion.frame.body()),
-            companion_rotation: fixed * companion.frame.rotation(seconds).transpose(),
+            poses,
+            active: BODIES
+                .iter()
+                .position(|b| b.id == body.id)
+                .expect("registered observer"),
+            source: BODIES
+                .iter()
+                .position(Body::is_star)
+                .expect("primary light source"),
             fixed_to_inertial: fixed.transpose(),
             studio,
             seconds,
         }
     }
 
+    pub fn light_m(&self) -> DVec3 {
+        self.poses[self.source].center_m
+    }
+
     pub fn label(&self, clock: &SimulationClock) -> String {
         let date = DateTime::<Utc>::from_timestamp(J2000_UNIX + self.seconds.floor() as i64, 0)
             .expect("simulation date out of range");
-        let mode = if self.studio { "Studio" } else { "Sun" };
+        let mode = if self.studio {
+            "Studio"
+        } else {
+            BODIES[self.source].name
+        };
         let rate = clock.rate();
         format!(
             "{mode} · {} UTC · {rate}×",
@@ -70,12 +96,12 @@ pub fn sample_sky(
     body: Res<crate::body::Body>,
     time: Res<Time<Fixed>>,
     clock: Res<SimulationClock>,
-    mut sun: ResMut<SkyState>,
+    mut sky: ResMut<SkyState>,
 ) {
     let system = clock.sample(time.overstep_fraction_f64());
     let seconds = system.seconds();
-    if seconds != sun.seconds || clock.is_changed() {
-        *sun = SkyState::new(&body, &system, sun.studio);
+    if seconds != sky.seconds || clock.is_changed() {
+        *sky = SkyState::new(&body, &system, sky.studio);
     }
 }
 
@@ -83,12 +109,12 @@ fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Fixed>>,
     mut clock: ResMut<SimulationClock>,
-    mut sun: ResMut<SkyState>,
+    mut sky: ResMut<SkyState>,
 ) {
-    if keys.just_pressed(KeyCode::KeyS) && sun.studio {
-        sun.studio = false;
+    if keys.just_pressed(KeyCode::KeyS) && sky.studio {
+        sky.studio = false;
     } else if keys.just_pressed(KeyCode::KeyL) {
-        sun.studio = !sun.studio;
+        sky.studio = !sky.studio;
     }
     let rate = isize::from(keys.just_pressed(KeyCode::Equal))
         - isize::from(keys.just_pressed(KeyCode::Minus));
@@ -113,8 +139,7 @@ mod tests {
     use crate::simulation::DynamicsPlugin;
 
     fn sun(utc: &str) -> DVec3 {
-        crate::earth::BODY
-            .frame
+        apsinaut_physics::SurfaceFrame::Earth
             .sun_direction(SimulationClock::at(utc, true).unwrap().current())
     }
 
@@ -206,11 +231,11 @@ mod tests {
         press(&mut app, KeyCode::BracketRight);
         assert_eq!(app.world().resource::<SimulationClock>().rate(), 0);
         app.world_mut().run_schedule(FixedUpdate);
-        let before = app.world().resource::<SkyState>().sun_m.normalize();
+        let before = app.world().resource::<SkyState>().light_m().normalize();
         press(&mut app, KeyCode::KeyL);
         let state = app.world().resource::<SkyState>();
         assert!(state.studio);
-        assert_eq!(state.sun_m.normalize(), before);
+        assert_eq!(state.light_m().normalize(), before);
         // Integrated and independently seeded solar directions should agree
         // within 1 arcsecond after an hour despite omitted planetary forces.
         assert!(before.angle_between(sun("2026-03-20T01:00:00Z")) < 5e-6);
@@ -221,7 +246,7 @@ mod tests {
         assert!(
             app.world()
                 .resource::<SkyState>()
-                .sun_m
+                .light_m()
                 .normalize()
                 .distance(sun("2026-03-20T00:00:00Z"))
                 < 1e-12

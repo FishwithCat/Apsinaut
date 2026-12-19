@@ -13,7 +13,7 @@ fn bright(image: &GrayImage, x: u32, y: u32, width: u32, height: u32, threshold:
 
 #[test]
 #[ignore = "requires a graphics adapter with Bevy render support"]
-fn sky_from_earth_and_moon() {
+fn sky_from_all_observers() {
     let root = Path::new("target").join(format!("system-test-{}", std::process::id()));
     let capture = |name: &str, args: &[&str]| {
         let dir = root.join(name);
@@ -70,4 +70,36 @@ fn sky_from_earth_and_moon() {
     let earth = read("lunar", "moon/system/earth.png");
     // A crescent Earth spans ~300 pixels at 5°. Sample the illuminated limb.
     assert!(bright(&earth, 720, 290, 80, 220, 70) > 1000);
+
+    // The primary star has no terrain. Both rocky bodies must still be
+    // available to the same telescope and use independent catalog slots.
+    capture("star", &["--body", "sun"]);
+    let disk = read("star", "sun/system/home.png");
+    for path in ["sun/system/earth.png", "sun/system/moon.png"] {
+        let frame = read("star", path);
+        // At this optical zoom the sunlit planet fills a ~200 px disk.
+        assert!(bright(&frame, 530, 290, 220, 220, 65) > 14_000);
+    }
+    // Solid photosphere, dark spots, and extended emission beyond the
+    // ~280 pixel limb. Thresholds leave room for MSAA and differing GPUs.
+    assert!(bright(&disk, 430, 190, 420, 420, 150) > 150_000);
+    assert!(bright(&disk, 300, 340, 50, 120, 65) > 150);
+    let dark = 400 * 400 - bright(&disk, 440, 200, 400, 400, 105);
+    assert!(dark > 250);
+    capture(
+        "activity",
+        &["--body", "sun", "--utc", "2026-03-23T03:00:12Z"],
+    );
+    let later = read("activity", "sun/system/home.png");
+    // At the same camera, many cells must visibly change in 12 simulated
+    // seconds. A second capture at the initial instant should repeat it.
+    let changes = |other: &GrayImage| {
+        disk.pixels()
+            .zip(other.pixels())
+            .filter(|(a, b)| a[0].abs_diff(b[0]) > 8)
+            .count()
+    };
+    assert!(changes(&later) > 30_000);
+    capture("repeat", &["--body", "sun"]);
+    assert!(changes(&read("repeat", "sun/system/home.png")) < 100);
 }

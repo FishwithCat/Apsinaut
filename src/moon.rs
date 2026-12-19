@@ -1,7 +1,7 @@
 //! Offline lunar relief and albedo from LRO. See assets/moon/NOTICE.md.
 mod regolith;
 use crate::{
-    body::{Body, SurfaceState},
+    body::{Body, Renderer, SurfaceState},
     lighting::Lighting,
     terrain::{self, Terrain, smooth},
 };
@@ -20,8 +20,13 @@ pub const BODY: Body = Body {
     home: [0., 5., 3_700_000.],
     start_utc: "2026-03-06T12:00:00Z",
     atmosphere: false,
-    frame: apsinaut_physics::SurfaceFrame::Moon,
-    install: terrain::install::<Lola>,
+    id: apsinaut_physics::BodyId::Moon,
+    rotation: |s| apsinaut_physics::SurfaceFrame::Moon.rotation(s),
+    telescope_fov: 1.6_f32.to_radians(),
+    renderer: Renderer::Terrain {
+        globe: Lola::GLOBE,
+        install: terrain::install::<Lola>,
+    },
     globe_shots: &[
         ("near", 0., 5., 3_700_000.),
         ("far", 180., 0., 3_700_000.),
@@ -229,7 +234,7 @@ mod tests {
         for expected in [DVec3::Z, -DVec3::X, -DVec3::Z, DVec3::X, DVec3::Z] {
             // Allow 10° for libration, axis tilt and nonuniform solar motion
             // relative to four equal quarters of a mean synodic month.
-            let sun = BODY.frame.sun_direction(&system);
+            let sun = apsinaut_physics::SurfaceFrame::Moon.sun_direction(&system);
             assert!(sun.angle_between(expected) < 10_f64.to_radians());
             system.advance(29.53 * 86_400. / 4.);
         }

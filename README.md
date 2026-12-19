@@ -4,14 +4,45 @@ Run `cargo run` from the repository root. The opening view shows Earth,
 the crescent Moon at upper left and the Sun at lower right. Press **M**
 to track the Moon or **S** to track the Sun. Press **Esc** to return.
 Use `cargo run -- --body moon` to [explore the Moon](#exploring-the-moon)
-and press **M** there to look back at Earth.
+and press **M** there to look back at Earth. Use `cargo run -- --body sun`
+to [orbit the Sun](#orbiting-the-sun).
 
-In globe mode, drag with the left mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
-Right-click to land or press **G** to descend at the current subpoint.
+Drag with the left mouse button to orbit and scroll to zoom. On Earth
+and the Moon, right-click to land or press **G** to descend at the current subpoint.
 Press **R** to reset. The view tilts toward the horizon below 300 km.
 Camera tracks are available only through [acceptance captures](#wenchang-ascent).
 
 ![The Moon, Earth and Sun at the initial camera pose](docs/system.png)
+
+## Orbiting the Sun
+
+```sh
+cargo run -- --body sun
+cargo run -- --body sun --capture-globe
+cargo run -- --body sun --capture-system
+```
+
+![Faceted photosphere, dark spot groups and corona](docs/sun.png)
+
+The camera starts 2.85 solar radii above the photosphere on 2026-03-23
+at 03:00 UTC. Scroll to zoom between 0.5 and 12 radii above the surface.
+Press **P** to freeze the activity or **]** to advance one hour and
+watch the spots rotate. Press **M** once for Earth, twice for the Moon
+and a third time to return. Stars have no landing surface.
+
+The [stellar renderer](src/star.rs) builds a faceted photosphere.
+The [surface shader](assets/shaders/star.wesl) varies the brightness of
+individual triangles, draws dark spot groups and darkens the limb.
+The [corona](assets/shaders/corona.wesl) adds streamers behind the
+opaque surface. The activity is a procedural
+illustration driven by simulation time. Its patterns, scale and timing
+do not represent solar observations or a plasma simulation.
+
+The [Sun entry](src/sun.rs) uses the [IAU nominal radius](https://www.iau.org/common/Uploaded%20files/IAUGA2015-Resolution-B3-recommended-nominal-conversion.pdf)
+of 695,700 km and rigid rotation from [NAIF PCK 00011](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc)
+with simulation time approximating TDB. The camera axes stay fixed at
+the J2000 orientation. Globe captures save disk, limb, polar and detail
+views in `target/sun/globe`.
 
 ## Exploring the Moon
 
@@ -79,16 +110,18 @@ the Earth scene.
 | Same site at 30 m and 1.8 m, bearing 46° | A fixed 82° tilt from nadir hid the sky behind the slope. Slope following restores the skyline. A small generated crater appears on the right. CPU tests check clearance against GPU vertices to within 2 mm during lateral motion. |
 | Floor at 20.6° W, 9.35° N and west tile edge at 22.125° W, 9.625° N | The same descent shows low hills on the floor and generated craters at the edge. No visible cracks at the transition. |
 
-### Adding a body
+## Adding a body
 
-Define a [Body](src/body.rs) and register it in `BODIES`. It supplies a
-reference radius, home view, default UTC, surface frame,
-sky setting, capture poses and a renderer installer. The current sky
-options are vacuum and Earth's atmosphere. The camera and picking use
-the active radius. Body-fixed positions are in meters with +Y north,
-+Z at 0° E on the equator and +X at 90° E.
+Register a [Body](src/body.rs) in `BODIES` with a unique physics
+`BodyId`, radius, orientation function, atmosphere flag, renderer,
+home view, default UTC, telescope field of view and capture poses.
+The physics crate must supply the state for each ID. Its current model
+includes the Sun, Earth and Moon. The renderer uses catalog order for
+GPU slots and telescope targets. The first star supplies direct light.
+Body-fixed positions are in meters with +Y north, +Z at 0° E on the
+equator and +X at 90° E.
 
-For a solid body implement [Terrain](src/terrain.rs) and install it with
+For `Renderer::Terrain`, implement [Terrain](src/terrain.rs) and install it with
 `terrain::install::<T>`. Supply a baked globe, local elevation samples,
 a revision for cache invalidation and a Bevy material. The shared code
 handles LOD, floating origins, culling, mesh uploads and ground contact.
@@ -100,10 +133,11 @@ grows with altitude and distance from the subpoint. Use the spacing in
 provides a regional DEM and its blend weight over the base terrain.
 Opt into `FOLLOW_SLOPE` for uphill camera adjustment.
 
-A custom renderer such as an emissive star can install its own systems
-in `RenderSurface` and publish `SurfaceState` without loading a terrain mesh.
-Each scene has one detailed landing surface, a distant companion mesh
-and the solar disk. All three bodies move under gravity.
+Only the active solid body loads detailed terrain. The [distant terrain
+plugin](src/terrain/distant.rs) draws all other solid bodies from their
+baked globes. For `Renderer::Star`, supply a linear RGB tint and activity
+amplitude in `StarStyle`. The stellar plugin draws every star, including
+the one selected with `--body`, independently of terrain and the sky.
 
 ## Orbital dynamics
 
@@ -140,7 +174,7 @@ Velocity Verlet advances all three bodies together, including the Sun.
 Each fixed tick or signed one-hour jump uses equal substeps of at most
 5 simulated seconds. The [Bevy driver](src/simulation.rs) retains two
 consecutive states. Rendering interpolates them, subtracts the active
-body's position in f64 and rotates the relative Sun vector into local
+body's position in f64 and rotates all relative positions into scene
 axes before the GPU conversion. Pausing integrates the fraction of the
 tick up to the displayed instant. Moving the camera or render origin
 cannot change the physical state.
@@ -196,9 +230,9 @@ eclipse shading.
 
 | Key | Action |
 | --- | --- |
-| **M** | Track the Moon from Earth or Earth from the Moon. |
-| **S** | Track the Sun and turn on natural lighting. |
-| **Esc** | Return to the normal lens. Pressing the same tracking key again, dragging or scrolling also leaves the telescope. |
+| **M** | Cycle through the other solid bodies, then return to the normal lens. |
+| **S** | Turn on natural lighting and cycle through the other stars. |
+| **Esc** | Return to the normal lens. Dragging or scrolling also leaves the telescope. |
 | **P** | Pause or resume simulation time. The title shows 0× while paused. |
 | **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600× and 3600×. |
 | **[** / **]** | Jump back or forward one hour, including while paused. |
@@ -229,23 +263,23 @@ the pole, prime meridian and periodic terms from
 The [lighting plugin](src/lighting.rs) subtracts the active center and
 observer position in double precision. The GPU receives camera-relative
 vectors, physical radii and frame rotations in a shared buffer. The
-[distant mesh](src/terrain/lod.rs) uses the companion's existing LOD2
+[distant mesh](src/terrain/lod.rs) uses each solid body's existing LOD2
 colors and relief, reduced to 16,000 vertices before face expansion.
 It rotates in the active frame and shares the terrain depth buffer.
-The [companion shader](assets/shaders/companion.wesl) derives phase from
-the Sun direction at each surface point. The dark side remains opaque.
+The [distant terrain shader](assets/shaders/distant.wesl) derives phase
+from the light direction at each surface point. The dark side remains opaque.
 
-The [sky shader](assets/shaders/space.wesl) draws the Sun behind both
-meshes. Its angular radius is `asin(R / distance)` using the
-[IAU nominal radius](https://www.iau.org/common/Uploaded%20files/IAUGA2015-Resolution-B3-recommended-nominal-conversion.pdf)
-of 695,700 km and the observer's distance. The sky sphere is a drawing
-surface outside the Earth–Moon system. Its radius does not set solar
-distance or size. The telescope changes vertical field of view from
-42° to 1.6° for the Sun and Moon or 5° for Earth. It keeps the observer
-in place, so a target behind terrain stays hidden.
+The [sky shader](assets/shaders/space.wesl) places the background at
+infinite depth. Stellar and solid meshes share the same depth buffer and
+physical scale. From Earth and the Moon the telescope narrows the 42°
+vertical field of view to 1.6° for the Sun and Moon or 5° for Earth.
+For very distant targets the field narrows to four apparent diameters.
+The observer stays in place, so a target behind terrain stays hidden.
 
 Direct illumination uses the projected overlap of a uniform solar disk
-and a spherical blocker. Atmospheric scattering uses one eclipse sample
+and each spherical blocker. The shader multiplies the visible fractions
+for multiple blockers, an approximation when their shadows overlap.
+Atmospheric scattering uses one eclipse sample
 at the midpoint of the visible path. Exposure, night fill, solar glare,
 the distant Earth limb and star field are illustrative. The model omits
 refraction, light travel time and terrain relief in cast eclipse shadows.
@@ -257,8 +291,8 @@ cargo run -- --utc 2026-08-12T22:07:00Z --paused
 cargo test --test system -- --ignored
 ```
 
-System captures save the home view and both telescope views in
-`target/system` or `target/moon/system`. Natural lighting is the default.
+System captures save the home view and one frame per other body in
+`target/system`, `target/moon/system` or `target/sun/system`. Natural lighting is the default.
 The [GPU check](tests/system.rs) uses the home positions at 1280 × 800.
 The dates describe simulated views from orbit.
 
@@ -269,6 +303,9 @@ The dates describe simulated views from orbit.
 | Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. Press **S** at this instant to inspect the overlap. |
 | Earth, 2026-03-23 01:00 | The telescope points through Earth toward the Sun. Only terrain and the atmospheric limb are visible. |
 | Moon, 2026-03-06 12:00 | The Earth telescope shows a blue crescent. |
+| Sun, 2026-03-23 03:00:00 | At 0° E, 6° N and 2.85 radii above the surface, spot groups are visible. Additive blending removed a dark rectangle around the corona. The telescope resolves Earth and the Moon separately. |
+| Sun, same time, 42° lens | At 80° E, 20° S and 2.4 radii above the surface, the disk has a clean edge against the corona. At 45° W, 85° N and 3.6 radii, the corona continues around the pole. At the home angles and 0.78 radii, individual facets fill the frame. |
+| Sun, 2026-03-23 03:00:12 | Facet brightness and streamers change at the same camera pose. Repeating the initial timestamp reproduces the initial disk. |
 
 ### Reproducing daylight checks
 
@@ -281,8 +318,8 @@ Both commands write 20 frames to `target/daylight` with the shared terrain rende
 a 1280 × 800 target, 42° vertical field of view and waves held at zero.
 Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
 16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
-The four timestamps are fixed for this check. Other captures except `--capture-system` default to
-studio mode for the reference images. Pass `--utc` to freeze
+The four timestamps are fixed for this check. Other terrain captures
+except `--capture-system` default to studio mode. Pass `--utc` to freeze
 natural lighting at a chosen instant throughout a capture.
 
 | View | Camera and observations |

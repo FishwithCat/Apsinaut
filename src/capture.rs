@@ -6,7 +6,7 @@ use crate::{
     earth::{BODY as EARTH, RADIUS_M},
     landing::{DURATION, Destination, EYE_M},
     simulation::SimulationClock,
-    view::{Orbit, Target},
+    view::Orbit,
 };
 use bevy::{
     camera::RenderTarget,
@@ -56,7 +56,7 @@ impl Capture {
 
     fn frames(self) -> usize {
         match self {
-            Self::System(_) => 3,
+            Self::System(_) => crate::body::BODIES.len(),
             Self::Daylight => TIMES.len() * VIEWS.len(),
             Self::Landing(_) => LANDING.len(),
             Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
@@ -73,7 +73,9 @@ impl Capture {
         match self {
             Self::System(body) => {
                 *orbit = Orbit::home(&body);
-                orbit.target = [None, Some(Target::Companion), Some(Target::Sun)][index];
+                orbit.target = index
+                    .checked_sub(1)
+                    .map(|i| body.targets().nth(i).unwrap().0);
             }
             Self::Daylight => {
                 let view = index / TIMES.len();
@@ -277,10 +279,18 @@ fn saved(
         file.write_all(pixels).unwrap();
     } else {
         let name = match sequence.mode {
-            Capture::System(body) => format!(
-                "{}.png",
-                ["home", &body.companion().name.to_ascii_lowercase(), "sun"][index]
-            ),
+            Capture::System(body) => match index {
+                0 => "home.png".to_owned(),
+                i => format!(
+                    "{}.png",
+                    body.targets()
+                        .nth(i - 1)
+                        .unwrap()
+                        .1
+                        .name
+                        .to_ascii_lowercase()
+                ),
+            },
             Capture::Daylight => format!(
                 "{}-{}.png",
                 VIEWS[index / TIMES.len()],

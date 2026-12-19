@@ -6,6 +6,8 @@ mod landing;
 mod lighting;
 mod moon;
 mod simulation;
+mod star;
+mod sun;
 mod terrain;
 mod view;
 
@@ -63,6 +65,10 @@ fn main() -> AppExit {
             "--land" | "--capture-landing" | "--capture-landing-video"
         )
     }) {
+        if body.is_star() {
+            eprintln!("{} has no solid landing surface", body.name);
+            return AppExit::error();
+        }
         let site = match landing::Destination::parse(&args[i + 1..]) {
             Ok(site) => site,
             Err(e) => {
@@ -94,7 +100,8 @@ fn main() -> AppExit {
         eprintln!("--capture-daylight uses its own UTC sequence and natural light");
         return AppExit::error();
     }
-    let use_natural = daylight || matches!(capture, Some(capture::Capture::System(_)));
+    let use_natural =
+        body.is_star() || daylight || matches!(capture, Some(capture::Capture::System(_)));
     let studio = studio || (capture.is_some() && !use_natural && utc.is_none());
     let mut app = App::new();
     if capture.is_some() {
@@ -135,7 +142,10 @@ fn main() -> AppExit {
         })
         .add_plugins(lighting::LightingPlugin);
     app.add_plugins(view::ViewPlugin);
-    (body.install)(&mut app);
+    app.add_plugins((terrain::DistantTerrainPlugin, star::StarPlugin));
+    if let body::Renderer::Terrain { install, .. } = body.renderer {
+        install(&mut app);
+    }
     if let Some(mode) = capture {
         app.add_plugins(mode);
     } else {

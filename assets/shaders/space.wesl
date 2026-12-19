@@ -1,6 +1,6 @@
 import package::shaders::lighting::{globe_sun, natural, sky_data};
 import package::shaders::atmosphere::{atmosphere, EARTH_RADIUS};
-import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
+import bevy_pbr::render::{forward_io::{Vertex, VertexOutput, decompress_vertex}, mesh_view_bindings::view};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> has_atmosphere: u32;
 
@@ -14,9 +14,22 @@ fn stars(ray: vec3<f32>, scale: f32) -> f32 {
     return smoothstep(0.955, 1.0, seed) * exp(-r * r * 78.0);
 }
 
+// Center the backdrop on the camera and place it at reverse-Z infinity.
+// No finite sky radius can hide a distant object.
+@vertex
+fn vertex(input: Vertex) -> VertexOutput {
+    let v = decompress_vertex(input,input.instance_index);
+    var out: VertexOutput;
+    let direction = (view.view_from_world * vec4(v.position,0.0)).xyz;
+    out.position = view.clip_from_view * vec4(direction,1.0);
+    out.position.z = 0.0;
+    out.world_position = vec4(v.position,0.0);
+    return out;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let ray = normalize(in.world_position.xyz - view.world_position);
+    let ray = normalize(in.world_position.xyz);
     let sun = globe_sun(view.world_from_view);
     // Keep point sources small in the telescope. The field is illustrative.
     let zoom = max(1.0,view.clip_from_view[1][1] / 2.605);
@@ -30,23 +43,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let night = 1.0-smoothstep(-0.18,0.01,dot(normalize(eye),sun));
         space *= max(altitude,select(0.0,night,natural()));
     }
-    // Ray-sphere silhouette. The angular radius satisfies sin(a) = R/D.
-    // Take derivatives before branching so the edge stays one pixel wide.
-    let solar = sky_data.eye_sun;
-    let radial = length(cross(ray,solar.xyz)) / solar.w;
-    let pixel = 0.5 * fwidth(radial);
-    if natural() && dot(ray,solar.xyz) > 0.0 {
-        let disk = 1.0 - smoothstep(1.0-pixel,1.0+pixel,radial);
-        let glow = 0.12 * exp(-0.45 * radial) + 0.016 * exp(-0.08 * radial);
-        // Shorter exposure through the telescope resolves the solar limb.
-        let mu = sqrt(max(0.0,1.0-radial*radial));
-        let photosphere = vec3(1.25,1.04,0.75) * (0.42 + 0.58 * mu);
-        let filtered = smoothstep(2.0,8.0,zoom);
-        let light = mix(vec3(16.0,15.5,14.8),photosphere,filtered);
-        let glare = vec3(1.0,0.76,0.46) * glow * (1.0 - 0.84 * filtered);
-        space = mix(space + glare,light,disk);
-    }
     if has_atmosphere == 0u { return vec4(space,1.0); }
-    let distance = length(in.world_position.xyz - view.world_position) * EARTH_RADIUS;
+    let distance = length(eye) + 2.0 * EARTH_RADIUS;
     return vec4(atmosphere(eye,ray,distance,sun,space), 1.0);
 }

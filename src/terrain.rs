@@ -1,6 +1,7 @@
 //! Shared progressive globe renderer. All physical coordinates are in meters.
+mod distant;
 mod lod;
-pub(crate) use lod::companion_mesh;
+pub use distant::DistantTerrainPlugin;
 mod tile;
 use crate::{
     body::{Body, RenderSurface, SurfaceState},

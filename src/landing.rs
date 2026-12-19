@@ -2,7 +2,7 @@
 //! independently of orbital dynamics. All heights are in meters.
 use crate::{
     body::{Body, SurfaceState},
-    view::{Orbit, Target, navigate},
+    view::{Orbit, navigate},
 };
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -79,8 +79,10 @@ pub struct LandingPlugin(pub Option<Destination>);
 impl Plugin for LandingPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.0.map_or(Approach::Idle, Approach::Start))
-            .add_systems(Update, drive.before(navigate))
             .add_systems(PostUpdate, title);
+        if !app.world().resource::<Body>().is_star() {
+            app.add_systems(Update, drive.before(navigate));
+        }
     }
 }
 
@@ -162,7 +164,7 @@ fn drive(
 
 fn title(
     clock: Res<crate::simulation::SimulationClock>,
-    sun: Res<crate::celestial::SkyState>,
+    sky: Res<crate::celestial::SkyState>,
     mut window: Single<&mut Window>,
     orbit: Res<Orbit>,
     body: Res<Body>,
@@ -191,27 +193,28 @@ fn title(
         "Apsinaut · {} · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
         body.name, dest.lon, dest.lat
     );
-    let other = body.companion();
     let hint = match orbit.target {
-        None => format!("M {} · S Sun", other.name),
-        Some(target) => {
-            let eye = orbit.observer_m(&body, &surface);
-            let (name, line) = match target {
-                Target::Sun => ("Sun", sun.sun_m - eye),
-                Target::Companion => (other.name, sun.companion_m - eye),
-            };
+        None => body
+            .targets()
+            .map(|(_, b)| format!("{} {}", if b.is_star() { "S" } else { "M" }, b.name))
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Some(i) => {
+            let target = crate::body::BODIES[i];
+            let center = sky.poses[i].center_m;
+            let line = center - orbit.observer_m(&body, &surface);
             let km = line.length() / 1000.;
-            let phase = if target == Target::Companion {
-                let light = (sun.sun_m - sun.companion_m).normalize();
+            let phase = if target.is_star() {
+                String::new()
+            } else {
+                let light = (sky.light_m() - center).normalize();
                 let lit = 50. * (1. - line.normalize().dot(light));
                 format!(" · {lit:.0}% lit")
-            } else {
-                String::new()
             };
-            format!("{name} · {km:.0} km{phase} · Esc")
+            format!("{} · {km:.0} km{phase} · Esc", target.name)
         }
     };
-    let text = format!("{text} · {} · {hint}", sun.label(&clock));
+    let text = format!("{text} · {} · {hint}", sky.label(&clock));
     if window.title != text {
         window.title = text;
     }

@@ -101,11 +101,7 @@ fn decode(body: Body, globe: &[u8]) -> (Vec<Site>, Vec<Face>, Vec<Collapse>) {
 
 /// Reuse the global collapse sequence for the distant Earth or Moon. No
 /// regional DEM cache, procedural terrain or visual height exaggeration.
-pub(crate) fn companion_mesh(body: Body) -> Mesh {
-    let globe = match body.frame {
-        apsinaut_physics::SurfaceFrame::Earth => crate::earth::dem::Stream::GLOBE,
-        apsinaut_physics::SurfaceFrame::Moon => crate::moon::Lola::GLOBE,
-    };
+pub(super) fn distant_mesh(body: Body, globe: &[u8]) -> Mesh {
     let (sites, faces, operations) = decode(body, globe);
     // About 32k flat-colored triangles for a disk up to ~400 pixels across.
     let mut indices: Vec<_> = (0..sites.len()).collect();
