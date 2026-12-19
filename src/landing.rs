@@ -2,7 +2,7 @@
 //! independently of orbital dynamics. All heights are in meters.
 use crate::{
     body::{Body, SurfaceState},
-    view::{Orbit, navigate},
+    view::{Orbit, navigate, select_body},
 };
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -67,7 +67,7 @@ impl Destination {
 }
 
 #[derive(Resource, Default)]
-enum Approach {
+pub(crate) enum Approach {
     #[default]
     Idle,
     Start(Destination),
@@ -79,10 +79,15 @@ pub struct LandingPlugin(pub Option<Destination>);
 impl Plugin for LandingPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.0.map_or(Approach::Idle, Approach::Start))
-            .add_systems(PostUpdate, title);
-        if !app.world().resource::<Body>().is_star() {
-            app.add_systems(Update, drive.before(navigate));
-        }
+            .add_systems(PostUpdate, title)
+            .add_systems(
+                Update,
+                (
+                    select_body.before(crate::celestial::sample_sky),
+                    drive.before(navigate),
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -104,12 +109,14 @@ fn drive(
     surface: Res<SurfaceState>,
     input: Controls,
 ) {
+    if body.is_star() {
+        return;
+    }
     let axis = |a, b| i32::from(input.keys.pressed(a)) - i32::from(input.keys.pressed(b));
     let yaw = axis(KeyCode::ArrowRight, KeyCode::ArrowLeft);
     let pitch = axis(KeyCode::ArrowUp, KeyCode::ArrowDown);
     if yaw != 0 || pitch != 0 {
         let step = time.delta_secs() * 70_f32.to_radians();
-        orbit.target = None;
         orbit.heading += yaw as f32 * step;
         orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., Orbit::MAX_TILT);
         *approach = Approach::Idle;
@@ -193,28 +200,7 @@ fn title(
         "Apsinaut · {} · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
         body.name, dest.lon, dest.lat
     );
-    let hint = match orbit.target {
-        None => body
-            .targets()
-            .map(|(_, b)| format!("{} {}", if b.is_star() { "S" } else { "M" }, b.name))
-            .collect::<Vec<_>>()
-            .join(" · "),
-        Some(i) => {
-            let target = crate::body::BODIES[i];
-            let center = sky.poses[i].center_m;
-            let line = center - orbit.observer_m(&body, &surface);
-            let km = line.length() / 1000.;
-            let phase = if target.is_star() {
-                String::new()
-            } else {
-                let light = (sky.light_m() - center).normalize();
-                let lit = 50. * (1. - line.normalize().dot(light));
-                format!(" · {lit:.0}% lit")
-            };
-            format!("{} · {km:.0} km{phase} · Esc", target.name)
-        }
-    };
-    let text = format!("{text} · {} · {hint}", sky.label(&clock));
+    let text = format!("{text} · {} · M Moon · S Sun · E Earth", sky.label(&clock));
     if window.title != text {
         window.title = text;
     }
@@ -236,33 +222,126 @@ mod tests {
         }
         assert_eq!(previous, EYE_M);
     }
-    #[test]
-    fn interactive_approach_waits_and_can_be_interrupted() {
-        let target = Destination::parse(&["86.925".into(), "27.9881".into()]).unwrap();
+
+    fn interactive(body: Body, target: Option<Destination>) -> (App, Entity) {
         let mut app = App::new();
-        app.insert_resource(crate::earth::BODY)
+        app.insert_resource(body)
             .insert_resource(
                 crate::simulation::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
             )
             .init_resource::<Time<Fixed>>()
             .add_plugins(crate::celestial::CelestialPlugin {
                 studio: false,
-                interactive: false,
+                interactive: true,
             })
             .init_resource::<Time>()
-            .insert_resource(Orbit::home(&crate::earth::BODY))
+            .insert_resource(Orbit::home(&body))
             .init_resource::<SurfaceState>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<AccumulatedMouseScroll>()
-            .add_plugins(LandingPlugin(Some(target)))
+            .add_plugins(LandingPlugin(target))
             .add_systems(Update, navigate);
         app.world_mut().spawn(Window::default());
-        app.world_mut().spawn(Camera3d::default());
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(250));
+        (app, camera)
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    #[test]
+    fn switching_while_paused_moves_the_observer_and_keeps_zoom_on_the_new_body() {
+        use crate::{body::BODIES, celestial::SkyState, earth, moon, sun};
+        let (mut app, camera) = interactive(earth::BODY, None);
+        app.update();
+        press(&mut app, KeyCode::KeyL);
+        let start = app.world().resource::<SkyState>().seconds;
+        for (key, next) in [
+            (KeyCode::KeyM, moon::BODY),
+            (KeyCode::KeyS, sun::BODY),
+            (KeyCode::KeyE, earth::BODY),
+            (KeyCode::KeyM, moon::BODY),
+        ] {
+            press(&mut app, key);
+            let sky = app.world().resource::<SkyState>();
+            assert!(sky.studio);
+            assert_eq!(sky.seconds, start);
+            assert_eq!(BODIES[sky.active].id, next.id);
+            assert_eq!(sky.poses[sky.active].center_m, DVec3::ZERO);
+            assert_eq!(app.world().resource::<Orbit>().altitude_m, next.home[2]);
+            let Projection::Perspective(lens) = app.world().get::<Projection>(camera).unwrap()
+            else {
+                panic!()
+            };
+            // Exact f32 conversion of the same 5 cm clip distance in each frame.
+            assert_eq!(lens.near, (0.05 / next.radius_m) as f32);
+            let mut scroll = app.world_mut().resource_mut::<AccumulatedMouseScroll>();
+            scroll.unit = bevy::input::mouse::MouseScrollUnit::Line;
+            scroll.delta.y = 1.;
+            app.update();
+            app.update();
+            app.world_mut()
+                .resource_mut::<AccumulatedMouseScroll>()
+                .delta = Vec2::ZERO;
+            assert_eq!(app.world().resource::<Body>().id, next.id);
+            let orbit = app.world().resource::<Orbit>();
+            assert!(orbit.altitude_m < next.home[2]);
+            let transform = app.world().get::<Transform>(camera).unwrap();
+            assert_eq!(
+                transform.translation,
+                next.render_position(orbit.eye_m(&next))
+            );
+            press(&mut app, KeyCode::KeyR);
+            assert_eq!(app.world().resource::<Orbit>().altitude_m, next.home[2]);
+        }
+    }
+
+    #[test]
+    fn switching_cancels_descent_and_landing_only_runs_on_solid_bodies() {
+        let (mut app, _) = interactive(crate::sun::BODY, None);
+        press(&mut app, KeyCode::KeyM);
+        press(&mut app, KeyCode::KeyG);
+        assert!(matches!(
+            app.world().resource::<Approach>(),
+            Approach::Descending(..)
+        ));
+        let mut surface = app.world_mut().resource_mut::<SurfaceState>();
+        surface.waiting = true;
+        surface.ground_m = 500.;
+        press(&mut app, KeyCode::KeyS);
+        press(&mut app, KeyCode::KeyG);
+        let surface = app.world().resource::<SurfaceState>();
+        assert!(!surface.waiting);
+        assert_eq!(surface.ground_m, 0.);
+        assert_eq!(
+            app.world().resource::<Orbit>().altitude_m,
+            crate::sun::BODY.home[2]
+        );
+        assert!(matches!(app.world().resource::<Approach>(), Approach::Idle));
+        press(&mut app, KeyCode::KeyE);
+        app.update();
+        assert_eq!(
+            app.world().resource::<Orbit>().altitude_m,
+            crate::earth::BODY.home[2]
+        );
+    }
+
+    #[test]
+    fn interactive_approach_waits_and_can_be_interrupted() {
+        let target = Destination::parse(&["86.925".into(), "27.9881".into()]).unwrap();
+        let (mut app, _) = interactive(crate::earth::BODY, Some(target));
         app.world_mut().resource_mut::<SurfaceState>().waiting = true;
         for _ in 0..15 {
             app.update();

@@ -43,8 +43,9 @@ impl Refinement {
 
 /// Body-specific data and shading. Offline fields need no background work.
 /// A revision of None disables refinement. Changes invalidate resident detail.
-pub trait Terrain: Resource<Mutability = bevy::ecs::component::Mutable> + FromWorld {
+pub trait Terrain: Default + Send + Sync + 'static {
     type Material: Material<Data = ()>;
+    const ID: apsinaut_physics::BodyId;
     const GLOBE: &'static [u8];
     const REFINEMENT: Refinement = Refinement {
         min_edge_m: 46.,
@@ -54,6 +55,7 @@ pub trait Terrain: Resource<Mutability = bevy::ecs::component::Mutable> + FromWo
     /// Raise the free camera's reference pitch on steep approaches.
     const FOLLOW_SLOPE: bool = false;
     fn prepare(&mut self, center: DVec3, zoom: f64, delta: f64, state: &mut SurfaceState);
+    fn deactivate(&mut self) {}
     fn revision(&self) -> Option<u64>;
     /// Return signed elevation and blend weight at a reference-sphere position.
     /// Distance is from the selection center, in meters. Filter any local
@@ -73,10 +75,7 @@ pub trait Terrain: Resource<Mutability = bevy::ecs::component::Mutable> + FromWo
 }
 
 pub fn install<T: Terrain>(app: &mut App) {
-    let body = *app.world().resource::<Body>();
     app.add_plugins(MaterialPlugin::<T::Material>::default())
-        .init_resource::<T>()
-        .insert_resource(lod::Planet::load::<T>(body))
         .add_systems(Update, select_detail::<T>.in_set(RenderSurface));
 }
 
@@ -100,7 +99,7 @@ impl<M: Material> Default for TerrainView<M> {
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Scene<'w> {
-    planet: Res<'w, lod::Planet>,
+    body: Res<'w, Body>,
     orbit: Res<'w, Orbit>,
     time: Res<'w, Time>,
     light: Res<'w, Lighting>,
@@ -114,9 +113,23 @@ fn select_detail<T: Terrain>(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<T::Material>>,
     mut state: Local<TerrainView<T::Material>>,
-    mut field: ResMut<T>,
+    mut data: Local<Option<(lod::Planet, T)>>,
 ) {
-    let body = &scene.planet.body;
+    let body = &*scene.body;
+    if body.id != T::ID {
+        if state.previous.is_some() {
+            for (entity, _) in state.drawn.values() {
+                commands.entity(*entity).despawn();
+            }
+            *state = default();
+            if let Some((_, field)) = data.as_mut() {
+                field.deactivate();
+            }
+        }
+        return;
+    }
+    // Decode each globe on first visit. Only the active one owns drawn patches.
+    let (planet, field) = data.get_or_insert_with(|| (lod::Planet::load::<T>(*body), T::default()));
     let orbit = &scene.orbit;
     let (camera, projection, transform) = &mut *camera;
     let Projection::Perspective(lens) = &**projection else {
@@ -137,7 +150,6 @@ fn select_detail<T: Terrain>(
     );
     let revision = field.revision();
     if T::FOLLOW_SLOPE
-        && orbit.target.is_none()
         && (orbit.is_changed() || state.previous.is_none_or(|(_, old)| old != revision))
     {
         transform.rotation = orbit.slope_rotation(body, |point, distance| {
@@ -163,7 +175,7 @@ fn select_detail<T: Terrain>(
         }
         return;
     }
-    let frame = state.cache.update(&scene.planet, view, &*field);
+    let frame = state.cache.update(planet, view, field);
     transform.translation = body.render_position(frame.eye);
     scene.surface.ground_m = frame.eye.length() - body.radius_m - view.zoom;
     let offset = body.render_position(state.cache.origin - frame.eye);

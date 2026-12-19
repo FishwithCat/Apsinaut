@@ -45,7 +45,7 @@ fn sky_from_all_observers() {
 
     let sun = read("default", "system/sun.png");
     let moon = read("default", "system/moon.png");
-    // 1.6° telescope, 0.53° Sun. Allow ~3% on area for limb shading.
+    // 1.6° field of view, 0.53° Sun. Allow ~3% on area for limb shading.
     let solar_area = |frame| bright(frame, 490, 250, 300, 300, 175);
     assert!((54_000..58_000).contains(&solar_area(&sun)));
     // About 6000 right-hand pixels exceed luma 80. Allow 25% for lunar
@@ -83,7 +83,7 @@ fn sky_from_all_observers() {
     assert!(bright(&earth, 720, 290, 80, 220, 70) > 1000);
 
     // The primary star has no terrain. Both rocky bodies must still be
-    // available to the same telescope and use independent catalog slots.
+    // visible from the same orbit and use independent catalog slots.
     capture("star", &["--body", "sun"]);
     let disk = read("star", "sun/system/home.png");
     for path in ["sun/system/earth.png", "sun/system/moon.png"] {

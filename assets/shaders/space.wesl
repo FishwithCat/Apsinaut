@@ -1,8 +1,7 @@
-import package::shaders::lighting::{globe_sun, natural, sky_data};
+import package::shaders::lighting::{globe_sun, natural, observer, sky_data};
 import package::shaders::atmosphere::{atmosphere, EARTH_RADIUS};
 import bevy_pbr::render::{forward_io::{Vertex, VertexOutput, decompress_vertex}, mesh_view_bindings::view};
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> has_atmosphere: u32;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var stars: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sky_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var milky_way: texture_2d<f32>;
@@ -32,12 +31,13 @@ fn vertex(input: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let has_atmosphere = sky_data.bodies[observer()].eye.w > 0.5;
     let ray = normalize(in.world_position.xyz);
     let sun = globe_sun(view.world_from_view);
     let uv = sky_uv(ray);
     let points = textureSampleLevel(stars,sky_sampler,uv,0.0).rgb;
     let galaxy = textureSampleLevel(milky_way,sky_sampler,uv,0.0).rgb;
-    // The narrow telescope exposes for a bright disk. Suppress unresolved
+    // The narrow capture exposes for a bright disk. Suppress unresolved
     // atlas pixels before magnification makes them look like extended objects.
     let wide = 1.0 - smoothstep(3.0,12.0,view.clip_from_view[1][1]);
     var dark = select(0.12,1.0,natural());
@@ -46,7 +46,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         dark *= 1.0 - smoothstep(0.75,0.99,dot(ray,to_sun));
         // On an airless body, sunlit ground also limits dark adaptation.
         // The eye is in active body radii. Fade this term out in orbit.
-        if has_atmosphere == 0u {
+        if !has_atmosphere {
             let ground = 1.0 - smoothstep(1.01,1.1,length(view.world_position));
             let day = smoothstep(0.0,0.2,dot(normalize(view.world_position),to_sun));
             dark *= 1.0 - 0.95 * ground * day;
@@ -55,7 +55,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Preserve the blue studio fill used for terrain comparisons.
     var background = select(vec3(0.002,0.005,0.015),vec3(0.0008,0.0015,0.0035),natural());
     let eye = view.world_position * EARTH_RADIUS;
-    if has_atmosphere != 0u {
+    if has_atmosphere {
         let altitude = smoothstep(4500.0,42000.0,length(eye)-EARTH_RADIUS);
         let night = 1.0 - smoothstep(-0.31,-0.04,dot(normalize(eye),sun));
         let clear = max(altitude,select(0.0,night,natural()));
@@ -64,7 +64,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Diffuse starlight fades sooner than individual bright stars.
     let space = background + wide * dark * (points + dark * galaxy);
-    if has_atmosphere == 0u { return vec4(space,1.0); }
+    if !has_atmosphere { return vec4(space,1.0); }
     let distance = length(eye) + 2.0 * EARTH_RADIUS;
     return vec4(atmosphere(eye,ray,distance,sun,space), 1.0);
 }

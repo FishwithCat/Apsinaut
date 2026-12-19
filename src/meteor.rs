@@ -23,7 +23,7 @@ impl Plugin for MeteorPlugin {
                 follow
                     .after(sample_sky)
                     .after(view::navigate)
-                    .before(view::aim),
+                    .before(RenderSurface),
             )
             .add_systems(Update, draw.after(RenderSurface))
             .add_systems(Last, sea_time);

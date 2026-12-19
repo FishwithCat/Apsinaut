@@ -2,7 +2,7 @@ use std::{fs::File, io::Write};
 
 use crate::{
     body::{Body, RenderSurface, SurfaceState},
-    celestial::sample_sky,
+    celestial::{SkyState, sample_sky},
     earth::{BODY as EARTH, RADIUS_M},
     landing::{DURATION, Destination, EYE_M},
     simulation::SimulationClock,
@@ -74,12 +74,7 @@ impl Capture {
 
     fn set_frame(self, index: usize, orbit: &mut Orbit) {
         match self {
-            Self::System(body) => {
-                *orbit = Orbit::home(&body);
-                orbit.target = index
-                    .checked_sub(1)
-                    .map(|i| body.targets().nth(i).unwrap().0);
-            }
+            Self::System(body) => *orbit = Orbit::home(&body),
             Self::Meteor => {} // The meteor plugin tracks the recorded position.
             Self::Daylight => {
                 let view = index / TIMES.len();
@@ -137,9 +132,39 @@ impl Plugin for Capture {
         } else {
             app.add_systems(Last, render_time);
         }
+        if matches!(self, Self::System(_)) {
+            app.add_systems(
+                Update,
+                frame_body.after(sample_sky).before(crate::view::navigate),
+            );
+        }
         if matches!(self, Self::Daylight) {
             app.add_systems(Update, set_daylight.before(sample_sky).before(capture));
         }
+    }
+}
+
+/// Frame the other disks for the offline scale and occultation checks.
+fn frame_body(
+    sequence: Res<Sequence>,
+    body: Res<Body>,
+    sky: Res<SkyState>,
+    mut orbit: ResMut<Orbit>,
+    mut camera: Single<&mut Projection, With<Camera3d>>,
+) {
+    if sequence.index == 0 || sequence.frames != 0 {
+        return;
+    }
+    let (i, target) = body.targets().nth(sequence.index - 1).unwrap();
+    let line = sky.poses[i].center_m - orbit.eye_m(&body);
+    orbit.orientation = Some(
+        Transform::IDENTITY
+            .looking_to(line.normalize().as_vec3(), Vec3::Y)
+            .rotation,
+    );
+    if let Projection::Perspective(lens) = &mut **camera {
+        let diameter = 2. * (target.radius_m / line.length()).asin() as f32;
+        lens.fov = target.capture_fov.min(4. * diameter);
     }
 }
 

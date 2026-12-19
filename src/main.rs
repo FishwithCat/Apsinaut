@@ -163,8 +163,10 @@ fn main() -> AppExit {
         .add_plugins(lighting::LightingPlugin);
     app.add_plugins(view::ViewPlugin);
     app.add_plugins((terrain::DistantTerrainPlugin, star::StarPlugin));
-    if let body::Renderer::Terrain { install, .. } = body.renderer {
-        install(&mut app);
+    for entry in body::BODIES {
+        if let body::Renderer::Terrain { install, .. } = entry.renderer {
+            install(&mut app);
+        }
     }
     if meteor {
         app.add_plugins(meteor::MeteorPlugin);

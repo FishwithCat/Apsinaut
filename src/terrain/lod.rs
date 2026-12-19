@@ -27,7 +27,6 @@ struct Face {
     color: [f32; 4],
 }
 
-#[derive(Resource)]
 pub(super) struct Planet {
     pub body: Body,
     lift_m: fn(f64) -> f64,

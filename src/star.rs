@@ -1,6 +1,6 @@
 //! Opaque faceted photospheres and additive outer coronas.
 use crate::{
-    body::{BODIES, Body, Renderer, SurfaceState},
+    body::{BODIES, Body, RenderSurface, Renderer, SurfaceState},
     lighting::Lighting,
 };
 use bevy::{
@@ -25,7 +25,8 @@ impl Plugin for StarPlugin {
             MaterialPlugin::<Photosphere>::default(),
             MaterialPlugin::<Corona>::default(),
         ))
-        .add_systems(Startup, spawn);
+        .add_systems(Startup, spawn)
+        .add_systems(Update, status.in_set(RenderSurface));
     }
 }
 
@@ -70,18 +71,19 @@ impl Material for Corona {
     }
 }
 
+fn status(active: Res<Body>, mut surface: ResMut<SurfaceState>) {
+    if active.is_changed() && active.is_star() {
+        surface.status = "Photosphere";
+    }
+}
+
 fn spawn(
     mut commands: Commands,
-    active: Res<Body>,
-    mut surface: ResMut<SurfaceState>,
     light: Res<Lighting>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut stars: ResMut<Assets<Photosphere>>,
     mut coronas: ResMut<Assets<Corona>>,
 ) {
-    if active.is_star() {
-        surface.status = "Photosphere";
-    }
     let disk = meshes.add(photosphere());
     let halo = meshes.add(Rectangle::new(2., 2.));
     for (slot, entry) in BODIES.iter().enumerate() {

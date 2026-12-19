@@ -36,7 +36,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let exposure = visibility(p,slot);
     // The night side stays opaque, even when it transits the Sun.
     // A bright crescent can cover only a fraction of a wide-angle pixel.
-    // Reduce exposure in the telescope without changing the silhouette.
+    // Reduce exposure in narrow captures without changing the silhouette.
     let wide = 1.0 - smoothstep(3.0,9.0,view.clip_from_view[1][1]);
     let fill = vec3(0.019,0.025,0.038) * (1.0 + 3.0 * wide);
     let pigment = in.color.rgb;

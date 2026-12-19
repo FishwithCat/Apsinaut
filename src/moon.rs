@@ -15,6 +15,7 @@ use bevy::{
 use std::io::Read;
 
 pub const BODY: Body = Body {
+    key: KeyCode::KeyM,
     name: "Moon",
     radius_m: 1_737_400.,
     home: [0., 5., 3_700_000.],
@@ -22,7 +23,7 @@ pub const BODY: Body = Body {
     atmosphere: false,
     id: apsinaut_physics::BodyId::Moon,
     rotation: |s| apsinaut_physics::SurfaceFrame::Moon.rotation(s),
-    telescope_fov: 1.6_f32.to_radians(),
+    capture_fov: 1.6_f32.to_radians(),
     renderer: Renderer::Terrain {
         globe: Lola::GLOBE,
         install: terrain::install::<Lola>,
@@ -40,7 +41,6 @@ pub const BODY: Body = Body {
 const WIDTH: usize = 2880;
 const HEIGHT: usize = WIDTH / 2;
 
-#[derive(Resource)]
 pub(crate) struct Lola {
     cells: Vec<i16>,
     poles: [f64; 2],
@@ -116,6 +116,7 @@ impl Lola {
 
 impl Terrain for Lola {
     type Material = Regolith;
+    const ID: apsinaut_physics::BodyId = BODY.id;
     const REFINEMENT: terrain::Refinement = terrain::Refinement {
         min_edge_m: 0.6,
         per_altitude: 0.024,

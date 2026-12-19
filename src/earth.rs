@@ -13,6 +13,7 @@ use bevy::{
 };
 
 pub const BODY: Body = Body {
+    key: KeyCode::KeyE,
     name: "Earth",
     radius_m: 6_371_000.,
     home: [-18., -14., 18_500_000.],
@@ -21,13 +22,10 @@ pub const BODY: Body = Body {
     atmosphere: true,
     id: apsinaut_physics::BodyId::Earth,
     rotation: |s| apsinaut_physics::SurfaceFrame::Earth.rotation(s),
-    telescope_fov: 5_f32.to_radians(),
+    capture_fov: 5_f32.to_radians(),
     renderer: Renderer::Terrain {
         globe: dem::Stream::GLOBE,
-        install: |app| {
-            dem::overview_cells();
-            terrain::install::<dem::Stream>(app);
-        },
+        install: terrain::install::<dem::Stream>,
     },
 };
 
@@ -89,9 +87,15 @@ impl Material for Surface {
 
 impl Terrain for dem::Stream {
     type Material = Surface;
+    const ID: apsinaut_physics::BodyId = BODY.id;
     const GLOBE: &'static [u8] = include_bytes!("../assets/earth/globe.bin");
 
+    fn deactivate(&mut self) {
+        self.suspend();
+    }
+
     fn prepare(&mut self, center: DVec3, zoom: f64, delta: f64, state: &mut SurfaceState) {
+        dem::overview_cells();
         let requested =
             zoom < terrain::MAX_ZOOM_M && std::env::var_os("APSINAUT_BASE_GLOBE").is_none();
         self.update(center, requested, delta);

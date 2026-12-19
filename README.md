@@ -2,15 +2,17 @@
 
 Run `cargo run` from the repository root. The opening view shows Earth,
 the crescent Moon at upper left and the Sun at lower right. Press **M**
-to track the Moon or **S** to track the Sun. Press **Esc** to return.
-Use `cargo run -- --body moon` to [explore the Moon](#exploring-the-moon)
-and press **M** there to look back at Earth. Use `cargo run -- --body sun`
-to [orbit the Sun](#orbiting-the-sun).
+to [orbit the Moon](#exploring-the-moon), **S** to [orbit the Sun](#orbiting-the-sun)
+or **E** to return to Earth. Each key opens the body's home orbit and
+cancels any descent. Drag and scroll continue to control that body.
+The simulation keeps its time, rate and lighting mode. At the default
+Earth time, most of the near side of the Moon is dark. Press **L** to
+illuminate the terrain.
 For a view of the [Milky Way](#seeing-the-milky-way), start at 19:00 UTC.
 
 Drag with the left mouse button to orbit and scroll to zoom. On Earth
 and the Moon, right-click to land or press **G** to descend at the current subpoint.
-Press **R** to reset. The view tilts toward the horizon below 300 km.
+Press **R** to reset the current view. The view tilts toward the horizon below 300 km.
 Use `cargo run -- --meteor` for the [entry camera](#meteoroid-entry) or run the [ascent captures](#wenchang-ascent).
 
 ![The Moon, Earth and Sun at the initial camera pose](docs/system.png)
@@ -28,8 +30,8 @@ cargo run -- --body sun --capture-system
 The camera starts 2.85 solar radii above the photosphere on 2026-03-23
 at 03:00 UTC. Scroll to zoom between 0.5 and 12 radii above the surface.
 Press **P** to freeze the activity or **]** to advance one hour and
-watch the spots rotate. Press **M** once for Earth, twice for the Moon
-and a third time to return. Stars have no landing surface.
+watch the spots rotate. Press **E** or **M** to leave solar orbit for
+Earth or the Moon. Stars have no landing surface.
 
 The [stellar renderer](src/star.rs) builds a faceted photosphere.
 The [surface shader](assets/shaders/star.wesl) varies the brightness of
@@ -47,7 +49,7 @@ views in `target/sun/globe`.
 
 ## Exploring the Moon
 
-Select the surface to explore with `--body`. Earth is the default. The Moon uses the same
+Select the initial body with `--body`. Earth is the default. The Moon uses the same
 orbit, landing, time and lighting controls. All lunar data ships with
 the application and no Earth elevation service runs in a lunar scene.
 
@@ -59,8 +61,8 @@ cargo run -- --body earth
 
 ![Moon at the default lunar time](docs/moon.png)
 
-The Moon opens at 0° E, 5° N, 3,700 km above the reference sphere on
-2026-03-06 at 12:00 UTC. The [lunar renderer](src/moon.rs) uses signed
+Starting with `--body moon` places the camera at 0° E, 5° N, 3,700 km
+above the reference sphere on 2026-03-06 at 12:00 UTC. The [lunar renderer](src/moon.rs) uses signed
 LOLA elevations and LROC colors from the [NASA CGI Moon Kit](https://science.nasa.gov/svs/cgi-moon-kit/).
 See the [credits, data limitations and rebuild instructions](assets/moon/NOTICE.md).
 
@@ -115,10 +117,10 @@ the Earth scene.
 
 Register a [Body](src/body.rs) in `BODIES` with a unique physics
 `BodyId`, radius, orientation function, atmosphere flag, renderer,
-home view, default UTC, telescope field of view and capture poses.
+home view, orbit shortcut, default UTC, capture field of view and capture poses.
 The physics crate must supply the state for each ID. Its current model
 includes the Sun, Earth and Moon. The renderer uses catalog order for
-GPU slots and telescope targets. The first star supplies direct light.
+GPU slots and system captures. The first star supplies direct light.
 Body-fixed positions are in meters with +Y north, +Z at 0° E on the
 equator and +X at 90° E.
 
@@ -134,10 +136,11 @@ grows with altitude and distance from the subpoint. Use the spacing in
 provides a regional DEM and its blend weight over the base terrain.
 Opt into `FOLLOW_SLOPE` for uphill camera adjustment.
 
-Only the active solid body loads detailed terrain. The [distant terrain
-plugin](src/terrain/distant.rs) draws all other solid bodies from their
-baked globes. For `Renderer::Star`, supply a linear RGB tint and activity
-amplitude in `StarStyle`. The stellar plugin draws every star, including
+Each terrain renderer decodes its globe on the first visit. Leaving a
+body releases its visible patches and stops any terrain requests.
+The [distant terrain plugin](src/terrain/distant.rs) draws the other
+solid bodies from their baked globes. For `Renderer::Star`, supply a
+linear RGB tint and activity amplitude in `StarStyle`. The stellar plugin draws every star, including
 the one selected with `--body`, independently of terrain and the sky.
 
 ## Orbital dynamics
@@ -253,15 +256,15 @@ Earth sessions start at **2026-03-23 03:00 UTC**, at 1×. The camera
 starts 18,500 km above 18° W, 14° S on the night side so all three
 bodies fit in the initial 1280 × 800 view. The Moon spans about 11
 pixels. The window title shows the lighting mode, UTC, simulation rate
-and telescope controls. Tracking shows distance to the target center
-and, for Earth or the Moon, the geometric illuminated fraction before
-eclipse shading.
+and orbit shortcuts. The shortcuts apply in free exploration. The meteor
+camera stays with the entry trajectory.
 
 | Key | Action |
 | --- | --- |
-| **M** | Cycle through the other solid bodies, then return to the normal lens. |
-| **S** | Turn on natural lighting and cycle through the other stars. |
-| **Esc** | Return to the normal lens. Dragging or scrolling also leaves the telescope. |
+| **M** | Orbit the Moon at 3,700 km. |
+| **S** | Orbit the Sun at 2.85 solar radii above the photosphere. |
+| **E** | Orbit Earth at 18,500 km. |
+| **Esc** | Stop a descent at the current height. |
 | **P** | Pause or resume simulation time. The title shows 0× while paused. |
 | **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600× and 3600×. |
 | **[** / **]** | Jump back or forward one hour, including while paused. |
@@ -311,9 +314,9 @@ space. They omit stellar parallax and proper motion.
 Use the wide lens and natural lighting. Near Earth's surface the Milky
 Way fades through twilight, and atmospheric extinction dims it near the
 horizon. Solar glare and sunlit lunar ground also reduce visibility.
-Studio lighting retains a blue fill for terrain comparisons. The telescope
-exposes for the tracked body and suppresses both maps to avoid magnifying
-individual texels. These exposure choices approximate visibility.
+Studio lighting retains a blue fill for terrain comparisons. Narrow system
+captures expose for the distant body and suppress both maps to avoid
+magnifying individual texels. These exposure choices approximate visibility.
 
 ### Scale, phases and occultations
 
@@ -328,7 +331,7 @@ from the light direction at each surface point. The dark side remains opaque.
 
 The [sky shader](assets/shaders/space.wesl) places the background at
 infinite depth. Stellar and solid meshes share the same depth buffer and
-physical scale. From Earth and the Moon the telescope narrows the 42°
+physical scale. For `--capture-system`, the camera narrows the 42°
 vertical field of view to 1.6° for the Sun and Moon or 5° for Earth.
 For very distant targets the field narrows to four apparent diameters.
 The observer stays in place, so a target behind terrain stays hidden.
@@ -344,7 +347,7 @@ refraction, light travel time and terrain relief in cast eclipse shadows.
 ```sh
 cargo run -- --capture-system
 cargo run -- --body moon --capture-system
-cargo run -- --utc 2026-08-12T22:07:00Z --paused
+cargo run -- --utc 2026-08-12T22:07:00Z --capture-system
 cargo test --test system -- --ignored
 ```
 
@@ -355,14 +358,26 @@ The dates describe simulated views from orbit.
 
 | Observer and UTC | Observation |
 | --- | --- |
-| Earth, startup | The Moon has a right-hand crescent. Both distant bodies fit in the wide view. The solar disk spans about 267 pixels in the telescope. |
+| Earth, startup | The Moon has a right-hand crescent. Both distant bodies fit in the wide view. The solar disk spans about 267 pixels in the close-up. |
 | Earth, 2026-03-03 03:00 | The nearly full Moon shows maria on both sides of the disk. |
-| Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. Press **S** at this instant to inspect the overlap. |
-| Earth, 2026-03-23 01:00 | The telescope points through Earth toward the Sun. Only terrain and the atmospheric limb are visible. |
-| Moon, 2026-03-06 12:00 | The Earth telescope shows a blue crescent. |
-| Sun, 2026-03-23 03:00:00 | At 0° E, 6° N and 2.85 radii above the surface, spot groups are visible. Additive blending removed a dark rectangle around the corona. The telescope resolves Earth and the Moon separately. |
+| Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. See `target/system/sun.png` after capturing at this instant. |
+| Earth, 2026-03-23 01:00 | Earth blocks the view of the Sun. Only terrain and the atmospheric limb are visible. |
+| Moon, 2026-03-06 12:00 | Earth appears as a blue crescent. |
+| Sun, 2026-03-23 03:00:00 | At 0° E, 6° N and 2.85 radii above the surface, spot groups are visible. Additive blending removed a dark rectangle around the corona. The system captures resolve Earth and the Moon separately. |
 | Sun, same time, 42° lens | At 80° E, 20° S and 2.4 radii above the surface, the disk has a clean edge against the corona. At 45° W, 85° N and 3.6 radii, the corona continues around the pole. At the home angles and 0.78 radii, individual facets fill the frame. |
 | Sun, 2026-03-23 03:00:12 | Facet brightness and streamers change at the same camera pose. Repeating the initial timestamp reproduces the initial disk. |
+
+### Orbit switching check
+
+At 2026-03-23 03:00 UTC, paused at 1280 × 800 with the 42° lens, a
+render check sent **M**, **S**, then **E** in one session. Seven inward
+wheel steps after each switch brought the camera to 1,389 km above the
+Moon, 1.07 solar radii above the photosphere and 6,943 km above Earth.
+Each disk grew in place. A second **M** followed by a full zoom to 1.8 m
+showed the dark lunar horizon at 0° E, 5° N. Both returns to Earth and the
+second lunar orbit reproduced the respective initial frames pixel for
+pixel. See [lunar verification](#lunar-verification) for the intermediate
+approach heights under studio lighting.
 
 ### Reproducing daylight checks
 

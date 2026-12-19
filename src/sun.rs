@@ -3,12 +3,13 @@ use crate::{
     body::{Body, Renderer},
     star::StarStyle,
 };
-use bevy::math::DMat3;
+use bevy::{math::DMat3, prelude::KeyCode};
 use std::f64::consts::FRAC_PI_2;
 
 const RADIUS_M: f64 = 695_700_000.; // IAU 2015 B3 nominal photospheric radius.
 
 pub const BODY: Body = Body {
+    key: KeyCode::KeyS,
     id: apsinaut_physics::BodyId::Sun,
     name: "Sun",
     radius_m: RADIUS_M,
@@ -21,7 +22,7 @@ pub const BODY: Body = Body {
         ("detail", 0., 6., 0.78 * RADIUS_M),
     ],
     atmosphere: false,
-    telescope_fov: 1.6_f32.to_radians(),
+    capture_fov: 1.6_f32.to_radians(),
     rotation,
     renderer: Renderer::Star(StarStyle {
         tint: [1., 0.78, 0.36],

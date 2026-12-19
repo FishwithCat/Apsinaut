@@ -9,10 +9,7 @@ use bevy::{
     shader::ShaderRef,
 };
 
-use crate::{
-    body::{BODIES, Body, RenderSurface, SurfaceState},
-    celestial::{SkyState, sample_sky},
-};
+use crate::body::{BODIES, Body, SurfaceState};
 
 pub struct ViewPlugin;
 
@@ -21,10 +18,6 @@ impl Plugin for ViewPlugin {
         let home = Orbit::home(app.world().resource::<Body>());
         app.add_plugins(MaterialPlugin::<Space>::default())
             .insert_resource(home)
-            .add_systems(
-                Update,
-                aim.after(navigate).after(sample_sky).before(RenderSurface),
-            )
             .add_systems(Startup, setup)
             .add_systems(Update, navigate);
     }
@@ -32,8 +25,6 @@ impl Plugin for ViewPlugin {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Space {
-    #[uniform(0)]
-    atmosphere: u32,
     #[storage(2, read_only)]
     lighting: Handle<bevy::render::storage::ShaderBuffer>,
     #[texture(3)]
@@ -65,7 +56,6 @@ pub struct Orbit {
     pub tilt: f32,
     /// Optional body-fixed camera orientation for prescribed camera paths.
     pub orientation: Option<Quat>,
-    pub target: Option<usize>,
 }
 
 impl Orbit {
@@ -85,7 +75,6 @@ impl Orbit {
             heading: 46_f32.to_radians(),
             tilt: Self::DEFAULT_TILT,
             orientation: None,
-            target: None,
         }
     }
     pub(crate) fn eye_m(&self, body: &Body) -> DVec3 {
@@ -190,7 +179,6 @@ fn setup(
         bevy::camera::visibility::NoFrustumCulling,
         Mesh3d(meshes.add(sky)),
         MeshMaterial3d(materials.add(Space {
-            atmosphere: u32::from(body.atmosphere),
             lighting: lighting.0.clone(),
             stars,
             milky_way: assets.load("sky/milkyway.png"),
@@ -198,24 +186,35 @@ fn setup(
     ));
 }
 
+/// Switch the observer frame before sampling the sky or applying mouse input.
+pub fn select_body(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut body: ResMut<Body>,
+    mut orbit: ResMut<Orbit>,
+    mut surface: ResMut<SurfaceState>,
+    mut approach: ResMut<crate::landing::Approach>,
+) {
+    let Some(next) = BODIES.iter().find(|b| keys.just_pressed(b.key)) else {
+        return;
+    };
+    *approach = crate::landing::Approach::Idle;
+    *orbit = Orbit::home(next);
+    if body.id != next.id {
+        *body = *next;
+        *surface = SurfaceState::default();
+    }
+}
+
 pub fn navigate(
     body: Res<Body>,
     mut orbit: ResMut<Orbit>,
-    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    for (key, stars) in [(KeyCode::KeyM, false), (KeyCode::KeyS, true)] {
-        if keys.just_pressed(key) {
-            orbit.target = body.next_target(orbit.target, stars);
-        }
-    }
     let drag = mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO;
-    if drag || scroll.delta.y != 0. || keys.just_pressed(KeyCode::Escape) {
-        orbit.target = None;
-    }
     if drag {
         let speed = 0.001 * orbit.altitude_m / body.radius_m;
         orbit.lon -= motion.delta.x as f64 * speed;
@@ -238,37 +237,14 @@ pub fn navigate(
     if keys.just_pressed(KeyCode::KeyR) {
         *orbit = Orbit::home(&body);
     }
-    if orbit.is_changed() {
-        **camera = orbit.transform(&body);
-    }
-}
-
-/// A telescope changes only the view direction and optical field of view.
-/// The observer stays at the same site, including when the target is hidden.
-pub(crate) fn aim(
-    body: Res<Body>,
-    sky: Res<SkyState>,
-    surface: Res<SurfaceState>,
-    orbit: Res<Orbit>,
-    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-) {
-    let (transform, projection) = &mut *camera;
-    let fov = match orbit.target {
-        None => FOV,
-        Some(i) => {
-            let line = sky.poses[i].center_m - orbit.observer_m(&body, &surface);
-            transform.look_to(line.normalize().as_vec3(), Vec3::Y);
-            // Use a tighter optical field for a planet viewed from stellar distances.
-            let target = BODIES[i];
-            let diameter = 2. * (target.radius_m / line.length()).asin() as f32;
-            target.telescope_fov.min(4. * diameter)
-        }
-    };
-    if let Projection::Perspective(lens) = projection.bypass_change_detection()
-        && lens.fov != fov
+    if body.is_changed()
+        && let Projection::Perspective(lens) = &mut *camera.1
     {
-        lens.fov = fov;
-        projection.set_changed();
+        // Keep the clip plane 5 cm from the eye in the new render units.
+        lens.near = (0.05 / body.radius_m) as f32;
+    }
+    if orbit.is_changed() {
+        *camera.0 = orbit.transform(&body);
     }
 }
 
@@ -294,68 +270,6 @@ mod tests {
         }
         orbit.orientation = Some(base);
         assert_eq!(orbit.slope_rotation(&body, |_, _| unreachable!()), base);
-    }
-
-    #[test]
-    fn optical_tracking_changes_only_the_lens_and_orientation() {
-        use crate::{celestial::CelestialPlugin, simulation::SimulationClock};
-        for &body in BODIES {
-            let mut app = App::new();
-            app.insert_resource(body)
-                .insert_resource(Orbit::home(&body))
-                .init_resource::<SurfaceState>()
-                .init_resource::<Time<Fixed>>()
-                .init_resource::<ButtonInput<MouseButton>>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<AccumulatedMouseMotion>()
-                .init_resource::<AccumulatedMouseScroll>()
-                .insert_resource(SimulationClock::at(body.start_utc, true).unwrap())
-                .add_plugins(CelestialPlugin {
-                    studio: false,
-                    interactive: true,
-                })
-                .add_systems(Update, (navigate, aim.after(navigate).after(sample_sky)));
-            let camera = app.world_mut().spawn(Camera3d::default()).id();
-            let start = Orbit::home(&body).transform(&body);
-            let press = |app: &mut App, key| {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(key);
-                app.update();
-                app.world_mut()
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .reset_all();
-            };
-            let targets = [false, true].into_iter().flat_map(|stars| {
-                let key = if stars { KeyCode::KeyS } else { KeyCode::KeyM };
-                body.targets()
-                    .filter(move |(_, b)| b.is_star() == stars)
-                    .map(move |(i, _)| (key, Some(i)))
-                    .chain([(KeyCode::Escape, None)])
-            });
-            for (key, expected) in targets {
-                press(&mut app, key);
-                let transform = app.world().get::<Transform>(camera).unwrap();
-                let Projection::Perspective(lens) = app.world().get::<Projection>(camera).unwrap()
-                else {
-                    panic!()
-                };
-                assert_eq!(transform.translation, start.translation);
-                let sky = app.world().resource::<SkyState>();
-                assert_eq!(app.world().resource::<Orbit>().target, expected);
-                let Some(i) = expected else {
-                    assert_eq!(lens.fov, FOV);
-                    assert_eq!(transform.rotation, start.rotation);
-                    continue;
-                };
-                let center = sky.poses[i].center_m;
-                let sight = center - Orbit::home(&body).eye_m(&body);
-                // A few f32 quaternion operations should center the body
-                // within 1 µrad, including at stellar distances.
-                assert!(transform.forward().as_dvec3().angle_between(sight) < 1e-6);
-                assert!(lens.fov < FOV);
-            }
-        }
     }
 
     #[test]

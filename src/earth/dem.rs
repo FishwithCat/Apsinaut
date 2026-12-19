@@ -103,7 +103,7 @@ pub(crate) fn prepare(points: &[DVec3], download: bool) -> Result<(), String> {
 const WIDTH: usize = 5400;
 const HEIGHT: usize = 2700;
 
-/// Decode once at startup to keep decompression out of the first zoom.
+/// Decode on the first Earth view to keep decompression out of the first zoom.
 pub(super) fn overview_cells() -> &'static [u8] {
     use std::{io::Read, sync::OnceLock};
     static INDEX: OnceLock<Vec<u8>> = OnceLock::new();
@@ -369,7 +369,7 @@ fn forecast(focus: DVec3, motion: DVec3, previous: DVec3, delta: f64) -> Option<
     Some((focus + lead).normalize() * RADIUS_M)
 }
 
-#[derive(bevy::prelude::Resource, Default)]
+#[derive(Default)]
 pub(crate) struct Stream {
     job: Option<Job>,
     // At most one cancelled batch can be finishing blocking HTTP reads.
@@ -393,6 +393,13 @@ impl Stream {
                 .map(|r| r.tiles.clone())
                 .unwrap_or_default();
             self.job = Some(Job::start(center, cached));
+        }
+    }
+
+    pub(super) fn suspend(&mut self) {
+        if let Some(focus) = self.last {
+            self.update(focus, false, 0.);
+            self.last = None;
         }
     }
 
@@ -639,6 +646,23 @@ mod tests {
             }),
         };
         (job, send)
+    }
+
+    #[test]
+    fn leaving_earth_cancels_the_pending_footprint() {
+        let focus = position_m(1., 0., 0.);
+        let (job, _hold) = pending(focus);
+        let cancelled = job.cancelled.clone();
+        let mut stream = Stream {
+            job: Some(job),
+            ..Default::default()
+        };
+        stream.update(focus, true, 0.);
+        assert!(stream.waiting);
+        stream.suspend();
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(!stream.waiting && stream.ready());
+        assert!(stream.last.is_none());
     }
 
     #[test]

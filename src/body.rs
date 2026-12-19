@@ -1,4 +1,4 @@
-//! Catalog order defines the common slot used by the scene, GPU and telescope.
+//! Catalog order defines the common slot used by the scene, GPU and system captures.
 use apsinaut_physics::BodyId;
 use bevy::{
     math::{DMat3, DVec3},
@@ -45,6 +45,7 @@ pub fn select(args: &mut Vec<String>) -> Result<Body, String> {
 
 #[derive(Resource, Clone, Copy)]
 pub struct Body {
+    pub key: KeyCode,
     pub name: &'static str,
     pub radius_m: f64,
     /// Initial longitude, latitude (degrees east/north) and altitude (m).
@@ -56,7 +57,7 @@ pub struct Body {
     /// J2000 inertial to local axes, at simulation seconds since J2000 noon UTC.
     pub rotation: fn(f64) -> DMat3,
     pub renderer: Renderer,
-    pub telescope_fov: f32,
+    pub capture_fov: f32,
 }
 
 impl Body {
@@ -67,14 +68,6 @@ impl Body {
     pub fn targets(&self) -> impl Iterator<Item = (usize, &'static Body)> + use<> {
         let id = self.id;
         BODIES.iter().enumerate().filter(move |(_, b)| b.id != id)
-    }
-
-    /// Repeat the same tracking key to visit all bodies of that class.
-    pub fn next_target(&self, current: Option<usize>, stars: bool) -> Option<usize> {
-        let after = current.filter(|&i| BODIES[i].is_star() == stars);
-        self.targets()
-            .find(|&(i, b)| b.is_star() == stars && after.is_none_or(|j| i > j))
-            .map(|(i, _)| i)
     }
 
     /// Body-centered, body-fixed meters. Longitudes and latitudes in radians,
@@ -117,24 +110,6 @@ pub struct RenderSurface;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tracking_visits_each_registered_target_except_the_observer() {
-        for observer in BODIES {
-            let mut seen = Vec::new();
-            for stars in [true, false] {
-                let mut current = None;
-                while let Some(i) = observer.next_target(current, stars) {
-                    assert_ne!(BODIES[i].id, observer.id);
-                    assert_eq!(BODIES[i].is_star(), stars);
-                    assert!(!seen.contains(&i));
-                    seen.push(i);
-                    current = Some(i);
-                }
-            }
-            assert_eq!(seen.len(), BODIES.len() - 1);
-        }
-    }
 
     #[test]
     fn scene_selection_preserves_coordinates_and_rejects_ambiguity() {

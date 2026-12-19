@@ -100,7 +100,7 @@ pub fn sample_sky(
 ) {
     let system = clock.sample(time.overstep_fraction_f64());
     let seconds = system.seconds();
-    if seconds != sky.seconds || clock.is_changed() {
+    if body.is_changed() || seconds != sky.seconds || clock.is_changed() {
         *sky = SkyState::new(&body, &system, sky.studio);
     }
 }
@@ -111,9 +111,7 @@ fn controls(
     mut clock: ResMut<SimulationClock>,
     mut sky: ResMut<SkyState>,
 ) {
-    if keys.just_pressed(KeyCode::KeyS) && sky.studio && clock.entry().is_none() {
-        sky.studio = false;
-    } else if keys.just_pressed(KeyCode::KeyL) {
+    if keys.just_pressed(KeyCode::KeyL) {
         sky.studio = !sky.studio;
     }
     let rate = isize::from(keys.just_pressed(KeyCode::Equal))
