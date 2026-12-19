@@ -44,7 +44,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun = normalize(SUN);
     let altitude = planet.w;
     let space = smoothstep(4500.0, 42000.0, altitude);
-    let orbit = smoothstep(50000.0, 260000.0, altitude);
     // Alpha encodes negative regional elevation (m), water (1) or sky (2).
     let kind = in.color.a;
     let facet = normalize(cross(dpdy(offset),dpdx(offset)));
@@ -59,17 +58,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Remove per-triangle variation gradually as a face shrinks on screen.
     let footprint = in.uv.y / max(1.0,length(offset));
     let detail = smoothstep(0.003,0.021,footprint);
-    let regional = smoothstep(3500.0,22000.0,altitude);
     let local = offset - planet.xyz;
     let radial = normalize(local);
     let range = length(offset);
     // Reference resolution keeps facet proportions stable across displays.
     // Use the sphere normal so fine slopes cannot perturb level selection.
     let incidence = max(0.055,abs(dot(ray,radial)));
-    let px = 400.0 * view.clip_from_view[1][1] * pow(incidence,0.65) / range;
+    let scale = 400.0 * view.clip_from_view[1][1] / range;
+    let px = scale * pow(incidence,0.65);
     let n = normalize(mix(radial,in.world_normal,detail));
     let shore = in.uv.x;
-    let local_weight = (1.0-regional)*(1.0-smoothstep(6000.0,15000.0,length(local.xz)));
+    let radius = length(local.xz);
+    let local_weight = (1.0-smoothstep(3500.0,22000.0,altitude)) * (1.0-smoothstep(6000.0,15000.0,radius));
     let seed = fract(sqrt(in.uv.y)*1.137);
     let visible = smoothstep(5.0,36.0,px*in.uv.y);
     let sparkle = mix(1.0,visible,smoothstep(15.0,135.0,altitude));
@@ -78,18 +78,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = max(dot(sun,n),0.0);
     let light = vec3(0.29,0.38,0.50) + diffuse*direct*vec3(1.16,1.13,1.05);
     var color = in.color.rgb * light * (1.0+variation*0.23);
+    var distant: vec3<f32>;
     if kind < 0.5 {
         let height = -kind;
-        let broad = mix(vec3(0.223,0.454,0.13),vec3(0.024,0.205,0.104),saturate(height/90.0));
-        color = mix(color,broad*light,regional*(1.0-smoothstep(12000.0,30000.0,length(local.xz))));
         let sand = mix(vec3(0.60,0.36,0.17),vec3(0.90,0.69,0.36),smoothstep(4.0,5.0,shore));
         let beach = mix(5.0,27.0,local_weight);
         color = mix(sand*light*(1.0+variation*0.30),color,smoothstep(beach*0.985,beach,shore));
         color *= 1.0 + clamp(dot(n-radial,sun)*2.7,-0.44,0.34);
+        // Limit the warm tint of low terrain so broad coastal triangles
+        // do not turn into solid sand as the one-pixel beach recedes.
         let coast = vec3(0.92,0.68,0.40);
-        let foothill = mix(vec3(0.36,0.62,0.32),vec3(0.09,0.38,0.28),smoothstep(10.0,420.0,height));
+        let foothill = mix(vec3(0.285,0.57,0.235),vec3(0.075,0.36,0.245),smoothstep(10.0,290.0,height));
         let rock = mix(vec3(0.76,0.29,0.18),vec3(0.98,0.78,0.59),smoothstep(790.0,1550.0,height));
-        let albedo = mix(mix(coast,foothill,smoothstep(5.0,32.0,height)),rock,smoothstep(390.0,810.0,height));
+        let plain = mix(foothill,coast,0.73*(1.0-smoothstep(0.0,23.0,height)));
+        let albedo = mix(plain,rock,smoothstep(390.0,810.0,height));
         let key = normalize((view.world_from_view * vec4(-0.8,0.75,-0.4,0.0)).xyz);
         let facing = dot(normalize(mix(radial,facet,detail)),key);
         let shade = vec3(0.30,0.35,0.41) + vec3(1.15,1.07,0.95)*direct*max(facing,0.0);
@@ -97,9 +99,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let side = normalize(vec3(-0.45,0.0,0.89));
         let surface = albedo * shade;
         let relief = hillshade(surface, slope, side, in.uv_b.y);
-        let strength = detail * smoothstep(15.0,160.0,height) * smoothstep(40000.0,120000.0,altitude);
-        let land = mix(surface, relief, strength);
-        color = mix(color,land,smoothstep(25000.0,145000.0,altitude));
+        let strength = detail * smoothstep(8.0,105.0,height);
+        distant = mix(surface, relief, strength);
     } else {
         let depth = smoothstep(0.0,1400.0,-shore);
         let lagoon = mix(vec3(0.068,0.63,0.55),vec3(0.011,0.20,0.37),depth);
@@ -112,22 +113,30 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let reflection = length(reflect(ray,n)-sun);
         let shimmer = smoothstep(-0.32,0.43,variation);
         color += low * vec3(1.0,0.75,0.44) * (0.14+shimmer) * exp(-reflection*4.0)*direct;
-        let teal = vec3(0.016,0.168,0.17)+in.color.rgb*vec3(0.98,0.56,0.34);
-        color = mix(color,teal,orbit);
+        distant = vec3(0.013,0.14,0.164)+in.color.rgb*vec3(0.98,0.61,0.35);
     }
+
+    // The square root converts projected area to a linear facet scale.
+    // Fade over four doublings of the ground footprint (32–512 m/px).
+    // A distant ridge can resolve into mesh shading before the near shore.
+    let facet_px = scale * sqrt(incidence);
     let near = smoothstep(45.0,640.0,altitude) * smoothstep(350.0,3100.0,range);
-    let far = smoothstep(52000.0,192000.0,altitude);
-    let weight = near * (1.0-far) * (1.0-smoothstep(185000.0,330000.0,length(local.xz)));
-    if weight > 0.0 {
-        var coarse = regional_paint(local.xz,kind > 0.5,px,pixel);
+    let orbit = near * smoothstep(5.0,9.0,-log2(facet_px));
+    let weight = near * (1.0-smoothstep(185000.0,330000.0,radius));
+    if weight > 0.0 && orbit < 1.0 {
+        // Half the globe's target widths keep regional facets close in
+        // size to the slope and depth triangles that take over in orbit.
+        var paint = regional_paint(local.xz,kind > 0.5,2.0*facet_px,pixel);
         if kind < 0.5 {
             let rim = smoothstep(0.22,1.70,shore/shore_width);
-            coarse = mix(vec3(0.96,0.69,0.35),coarse,rim);
+            paint = mix(vec3(0.96,0.69,0.35),paint,rim);
         } else {
             let shallows = (1.0-smoothstep(0.0,1050.0,-shore))*local_weight;
-            coarse = mix(coarse,vec3(0.067,0.66,0.54),0.64*shallows);
+            paint = mix(paint,vec3(0.067,0.66,0.54),0.64*shallows);
         }
-        color = mix(color,coarse,weight);
+        color = mix(color,paint,weight);
     }
+    // Blend the complete orbital lighting once for both land and sea.
+    color = mix(color,distant,orbit);
     return vec4(atmosphere(eye,ray,range,sun,color),1.0);
 }

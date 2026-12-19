@@ -90,13 +90,14 @@ impl Plugin for Capture {
     }
 }
 
-const SHOTS: [(&str, f64); 7] = [
+const SHOTS: [(&str, f64); 8] = [
     ("01-ground", 0.),
     ("02-low", 6.),
     ("turn-09", 9.),
     ("turn-10", 10.),
     ("turn-11", 11.),
     ("03-high", 12.),
+    ("climb-14", 14.),
     ("04-leo", 18.),
 ];
 const FPS: usize = 60;

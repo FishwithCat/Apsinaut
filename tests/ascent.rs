@@ -70,6 +70,7 @@ fn wenchang_ascent() {
         "turn-10",
         "turn-11",
         "03-high",
+        "climb-14",
         "04-leo",
     ];
     for name in names {

@@ -148,7 +148,7 @@ The offscreen test uses the same camera and a 1280 × 800 sRGB target with
 42° vertical field of view. A graphics adapter is required.
 
 ```sh
-# Write the four presets and the 9, 10 and 11 second turn frames to target/ascent
+# Write four presets, three turn frames and the 14 s climb to target/ascent
 cargo run -- --capture-ascent
 # Capture and compare against tests/reference/wenchang
 cargo test --test ascent -- --ignored --nocapture
@@ -321,8 +321,9 @@ value per triangle. This local approximation omits long cast shadows.
 Lighting leaves the geometry and silhouette intact.
 
 During ascent the side light stays fixed in the launch frame. The orbital
-shader's contrast fades in between 40 and 120 km and tapers off for small
-projected faces. The regional shading uses the same light direction. At 400 km
+shader tapers the contrast for small projected faces and low terrain.
+Its lighting fades in with the [orbital palette](#multiscale-shading-during-ascent).
+The regional shading uses the same light direction. At 400 km
 the central Hainan ridges show distinct sunlit and shaded facets. In globe
 mode the same shading follows the studio light and fades with distance.
 
@@ -435,22 +436,33 @@ of the triangle's minimum altitude and square root of twice its area. The
 fourth points at two consecutive children, or zero for a leaf. The last
 four store land elevation (m), east and south grades, and water depth (m).
 
-The [fragment shader](assets/shaders/facets.wesl) estimates projected width
-from range, field of view and incidence angle, normalized to an 800 px tall
-viewport. The reference widths are 53 px for water, 37 px for lowlands and
-16 px for uplands. Each node passes a smoothly varying share of its lighting
-to its children. A one-pixel coverage estimate softens a crossing edge.
-Local detail fades into this field over 45–640 m altitude and 350–3,100 m
-view range. It gives way to orbital shading over 52–192 km altitude and
-fades out 185–330 km from the launch site.
+The [facet shader](assets/shaders/facets.wesl) passes a smoothly varying
+share of each node's lighting to its children. A one-pixel coverage estimate
+softens a crossing edge. At a reference viewport height of 800 px, the
+globe targets 53 px for water, 37 px for lowlands and 16 px for uplands.
+The ascent halves these widths to bring the regional triangles closer in
+size to the visible mesh facets. The field fades in over 45–640 m altitude
+and 350–3,100 m view range and fades out 185–330 km from the launch site.
+
+The [ascent shader](assets/shaders/ascent.wesl) estimates meters per pixel
+as range divided by focal length in pixels and the square root of the
+absolute view cosine, clamped to at least 0.055 before taking the root.
+It uses the sphere normal so neighboring slopes agree on the scale.
+Between 32 and 512 m per pixel a single smoothstep in log space brings
+in mesh lighting, elevation colors and water depth together. Distant
+ridges resolve first while nearby bays retain the finer regional shading.
+The warm coastal tint tapers to zero at 23 m elevation.
 
 The 60 fps review used the fixed track above. At [9 s](tests/reference/wenchang/turn-09.png)
 the coastal plain and sea resolve into larger facets. At [10 s](tests/reference/wenchang/turn-10.png)
 the inlet remains legible. At [11 s](tests/reference/wenchang/turn-11.png)
-the inland ridges bring back stronger contrast. The 4–6 s coastal transition
-and the 13–15 s handoff to orbital lighting remain visible as gradual changes
-in color and detail. All seven views passed against the pre-simplification
-references. In the offline simplification review, before enabling runtime
+the inland ridges bring back stronger contrast. At [14 s](tests/reference/wenchang/climb-14.png)
+the western slopes and shallow water around the strait remain distinct
+as the island recedes. The fixed Wenchang landing with packaged terrain
+showed a continuous shoreline at 40 km, 2 km and 1.8 m. The globe checks
+showed no openings at the date line, inset boundary or poles.
+
+In the offline simplification review, before enabling runtime
 LOD, the mean absolute RGB channel
 difference was 0.083 on a 0–255 scale and 0.006 from 9 to 11 s. The
 largest frame mean was 0.345 at 4.13 s, mainly in distant land and sea
