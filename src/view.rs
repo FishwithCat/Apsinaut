@@ -226,7 +226,7 @@ pub fn navigate(
 
 /// A telescope changes only the view direction and optical field of view.
 /// The observer stays at the same site, including when the target is hidden.
-fn aim(
+pub(crate) fn aim(
     body: Res<Body>,
     sky: Res<SkyState>,
     surface: Res<SurfaceState>,

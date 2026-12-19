@@ -12,7 +12,8 @@ use thermal::{MIN_MASS_KG, Sphere};
 const EPOCH_S: f64 = 827_506_800.; // 2026-03-23 03:00 UTC since J2000 noon UTC
 const EARTH_RADIUS_M: f64 = 6_371_000.;
 const ENTRY_HEIGHT_M: f64 = 120_000.;
-const STEP_S: f64 = 1. / 128.;
+/// Nominal duration of an accepted integration step in seconds.
+pub const STEP_S: f64 = 1. / 128.;
 const TIMEOUT_S: f64 = 600.;
 
 const DIAMETER_M: f64 = 1.;
@@ -43,7 +44,7 @@ pub enum Event {
 
 /// SI telemetry since entry. Earth-relative speed excludes Earth's translation
 /// only. Airspeed also excludes local rotation. Only the final sample has an event.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub elapsed_s: f64,
     pub height_m: f64,
@@ -78,21 +79,86 @@ pub fn trajectory_with_thermal(
     atmosphere: Atmosphere,
     model: ThermalModel,
 ) -> impl Iterator<Item = Sample> {
-    samples(Flight::initial(model), atmosphere, STEP_S)
+    Entry::new(atmosphere, model)
+        .frames()
+        .map(|frame| frame.sample)
 }
 
-fn samples(
-    mut flight: Flight,
+/// One accepted state in barycentric J2000 axes (m, m/s), with the matching
+/// Sun, Earth and Moon at the same instant. Elapsed time starts at 2026-03-23 03:00 UTC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub system: SolarSystem,
+    pub particle: State,
+    pub sample: Sample,
+}
+
+/// Clone to checkpoint both integrators, including the thermal state.
+/// Only forward steps are defined for dissipative flight.
+#[derive(Clone)]
+pub struct Entry {
+    flight: Flight,
     atmosphere: Atmosphere,
-    step_s: f64,
-) -> impl Iterator<Item = Sample> {
-    std::iter::successors(Some(flight.sample(atmosphere, None)), move |last| {
-        if last.event.is_some() {
+    event: Option<Event>,
+}
+
+impl Entry {
+    pub fn new(atmosphere: Atmosphere, model: ThermalModel) -> Self {
+        Self {
+            flight: Flight::initial(model),
+            atmosphere,
+            event: None,
+        }
+    }
+
+    pub fn frame(&self) -> Frame {
+        Frame {
+            system: self.flight.system,
+            particle: self.flight.particle,
+            sample: self.flight.sample(self.atmosphere, self.event),
+        }
+    }
+
+    /// Advance by 1/128 s, shortened only at a terminal event.
+    pub fn step(&mut self) -> Option<Frame> {
+        if self.event.is_some() {
             return None;
         }
-        let event = flight.advance(atmosphere, step_s);
-        Some(flight.sample(atmosphere, event))
-    })
+        self.event = self.flight.advance(self.atmosphere, STEP_S);
+        Some(self.frame())
+    }
+
+    /// Include the current state and exactly one terminal frame.
+    pub fn frames(mut self) -> impl Iterator<Item = Frame> {
+        std::iter::successors(Some(self.frame()), move |_| self.step())
+    }
+}
+
+/// Separate synthetic breakup experiment on the exponential ablation run.
+/// Split once at the first accepted dynamic pressure >= strength (Pa).
+/// Both children inherit the parent's temperature and velocity. There is
+/// no separation impulse or mutual shielding. The 2:1 mass ratio gives
+/// different area-to-mass ratios, so the subsequent drag separates them.
+pub fn fragmentation(strength_pa: f64) -> Result<Option<(Frame, [Entry; 2])>, &'static str> {
+    if !strength_pa.is_finite() || strength_pa <= 0. {
+        return Err("Expected a finite positive strength in Pa");
+    }
+    let mut entry = Entry::new(Atmosphere::Exponential, ThermalModel::Ablation);
+    let mut parent = entry.frame();
+    while parent.sample.event.is_none() {
+        if parent.sample.dynamic_pressure_pa >= strength_pa {
+            let small = parent.sample.mass_kg / 3.;
+            if small <= MIN_MASS_KG {
+                break;
+            }
+            let mut children = [entry.clone(), entry];
+            children[0].flight.sphere.mass_kg = parent.sample.mass_kg - small;
+            children[1].flight.sphere.mass_kg = small;
+            return Ok(Some((parent, children)));
+        }
+        parent = entry.step().unwrap();
+    }
+    Ok(None)
 }
 
 #[derive(Default)]
@@ -133,6 +199,7 @@ impl Atmosphere {
     }
 }
 
+#[derive(Clone)]
 struct Flight {
     system: SolarSystem,
     particle: State,

@@ -1,5 +1,20 @@
 use super::*;
 
+// Allow nonstandard steps and starting states in convergence and event tests.
+fn samples(
+    mut flight: Flight,
+    atmosphere: Atmosphere,
+    step_s: f64,
+) -> impl Iterator<Item = Sample> {
+    std::iter::successors(Some(flight.sample(atmosphere, None)), move |last| {
+        if last.event.is_some() {
+            return None;
+        }
+        let event = flight.advance(atmosphere, step_s);
+        Some(flight.sample(atmosphere, event))
+    })
+}
+
 #[test]
 fn initial_state_round_trips_to_equator_and_eastward_descent() {
     let flight = Flight::initial(ThermalModel::Disabled);
@@ -338,4 +353,46 @@ fn minimum_mass_stops_with_one_refined_sample() {
     assert_eq!(last.mass_kg, MIN_MASS_KG);
     assert!(last.drag_acceleration_m_s2.is_finite() && last.radius_m > 0.);
     assert!(run.next().is_none());
+}
+
+#[test]
+fn breakup_conserves_mass_and_inertial_momentum_then_drag_separates_fragments() {
+    let strength = 5e6;
+    let (parent, mut children) = fragmentation(strength).unwrap().unwrap();
+    let sample = parent.sample;
+    assert!(sample.dynamic_pressure_pa >= strength);
+    let previous =
+        trajectory(Atmosphere::Exponential).take_while(|s| s.elapsed_s < sample.elapsed_s);
+    assert!(
+        previous
+            .into_iter()
+            .all(|s| s.dynamic_pressure_pa < strength)
+    );
+    let [a, b] = children.each_ref().map(Entry::frame);
+    for child in [a, b] {
+        assert_eq!(child.system, parent.system);
+        assert_eq!(child.particle.position_m, parent.particle.position_m);
+        assert_eq!(child.sample.temperature_k, sample.temperature_k);
+    }
+    let momentum = |f: Frame| f.particle.velocity_m_s * f.sample.mass_kg;
+    let dm = (a.sample.mass_kg + b.sample.mass_kg - sample.mass_kg).abs();
+    let dp = (momentum(a) + momentum(b)).distance(momentum(parent));
+    eprintln!(
+        "split at {} s, q={} Pa, mass error {dm:e} kg, momentum error {dp:e} kg m/s",
+        sample.elapsed_s, sample.dynamic_pressure_pa
+    );
+    // Roundoff from a division by three, two multiplications and a vector sum.
+    assert!(dm < 1e-14 * sample.mass_kg);
+    assert!(dp < 1e-14 * momentum(parent).length());
+    assert!(a.sample.drag_acceleration_m_s2 < b.sample.drag_acceleration_m_s2);
+    let [a, b] = children.each_mut().map(|child| child.step().unwrap());
+    assert_ne!(a.particle.velocity_m_s, b.particle.velocity_m_s);
+}
+
+#[test]
+fn breakup_requires_valid_strength_and_sufficient_pressure() {
+    for bad in [0., -1., f64::NAN, f64::INFINITY] {
+        assert!(fragmentation(bad).is_err());
+    }
+    assert!(fragmentation(11e6).unwrap().is_none());
 }

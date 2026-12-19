@@ -40,3 +40,7 @@ opt-level = 3
 
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+
+# Live meteor entry evaluates the terrestrial rotation at each RK4 stage.
+[profile.dev.package.sofars]
+opt-level = 3

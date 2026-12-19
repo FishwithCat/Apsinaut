@@ -111,7 +111,7 @@ fn controls(
     mut clock: ResMut<SimulationClock>,
     mut sky: ResMut<SkyState>,
 ) {
-    if keys.just_pressed(KeyCode::KeyS) && sky.studio {
+    if keys.just_pressed(KeyCode::KeyS) && sky.studio && clock.entry().is_none() {
         sky.studio = false;
     } else if keys.just_pressed(KeyCode::KeyL) {
         sky.studio = !sky.studio;
@@ -121,13 +121,19 @@ fn controls(
     if rate != 0 {
         clock.change_rate(rate);
     }
-    let hours = i32::from(keys.just_pressed(KeyCode::BracketRight))
+    let jumps = i32::from(keys.just_pressed(KeyCode::BracketRight))
         - i32::from(keys.just_pressed(KeyCode::BracketLeft));
     let toggle_pause = keys.just_pressed(KeyCode::KeyP);
-    if toggle_pause || hours != 0 {
+    if let Some(entry) = clock.entry()
+        && keys.just_pressed(KeyCode::KeyR)
+    {
+        let elapsed = entry.time(0.);
+        clock.retime(0., -elapsed, toggle_pause);
+    } else if toggle_pause || jumps != 0 {
+        let interval = if clock.entry().is_some() { 1. } else { 3600. };
         clock.retime(
             time.overstep_fraction_f64(),
-            f64::from(hours) * 3600.,
+            f64::from(jumps) * interval,
             toggle_pause,
         );
     }

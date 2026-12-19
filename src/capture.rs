@@ -21,6 +21,7 @@ use bevy::{
 pub enum Capture {
     System(Body),
     Daylight,
+    Meteor,
     Ascent,
     AscentVideo,
     ShoreVideo,
@@ -34,6 +35,7 @@ pub enum Capture {
 impl Capture {
     pub fn from_arg(arg: &str, body: &Body) -> Option<Self> {
         match arg {
+            "--capture-meteor" => Some(Self::Meteor),
             "--capture-system" => Some(Self::System(*body)),
             "--capture-daylight" => Some(Self::Daylight),
             "--capture-ascent" => Some(Self::Ascent),
@@ -57,6 +59,7 @@ impl Capture {
     fn frames(self) -> usize {
         match self {
             Self::System(_) => crate::body::BODIES.len(),
+            Self::Meteor => METEOR.len(),
             Self::Daylight => TIMES.len() * VIEWS.len(),
             Self::Landing(_) => LANDING.len(),
             Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
@@ -77,6 +80,7 @@ impl Capture {
                     .checked_sub(1)
                     .map(|i| body.targets().nth(i).unwrap().0);
             }
+            Self::Meteor => {} // The meteor plugin tracks the recorded position.
             Self::Daylight => {
                 let view = index / TIMES.len();
                 match view {
@@ -127,11 +131,25 @@ impl Plugin for Capture {
             })
             .add_systems(PostStartup, prepare)
             .add_systems(PreUpdate, advance)
-            .add_systems(Update, capture.after(RenderSurface))
-            .add_systems(Last, render_time);
+            .add_systems(Update, capture.after(RenderSurface));
+        if matches!(self, Self::Meteor) {
+            app.add_systems(PreUpdate, set_meteor.after(advance));
+        } else {
+            app.add_systems(Last, render_time);
+        }
         if matches!(self, Self::Daylight) {
             app.add_systems(Update, set_daylight.before(sample_sky).before(capture));
         }
+    }
+}
+
+const METEOR: [&str; 3] = ["entry", "peak", "last"];
+
+fn set_meteor(sequence: Res<Sequence>, mut clock: ResMut<SimulationClock>) {
+    if sequence.is_changed() && sequence.frames == 0 {
+        let entry = clock.entry().unwrap();
+        let offset = entry.capture_times()[sequence.index] - entry.time(1.);
+        clock.retime(1., offset, false);
     }
 }
 
@@ -214,6 +232,7 @@ fn prepare(
     let (directory, video) = match sequence.mode {
         Capture::System(_) => ("system", None),
         Capture::Daylight => ("daylight", None),
+        Capture::Meteor => ("meteor", None),
         Capture::Landing(_) => ("landing", None),
         Capture::LandingVideo(_) => ("landing", Some("landing")),
         Capture::Ascent => ("ascent", None),
@@ -269,6 +288,10 @@ fn capture(
 
 fn saved(
     shot: On<ScreenshotCaptured>,
+    clock: Res<SimulationClock>,
+    orbit: Res<Orbit>,
+    surface: Res<SurfaceState>,
+    camera: Single<(&Transform, &Projection), With<Camera3d>>,
     mut sequence: ResMut<Sequence>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -291,6 +314,37 @@ fn saved(
                         .to_ascii_lowercase()
                 ),
             },
+            Capture::Meteor => {
+                let name = METEOR[index];
+                let (camera, Projection::Perspective(lens)) = *camera else {
+                    unreachable!()
+                };
+                let entry = clock.entry().unwrap();
+                let point = entry.point(entry.time(1.));
+                let eye = orbit.observer_m(&EARTH, &surface);
+                let [x, y, z, w] = camera.rotation.to_array();
+                let mut file =
+                    File::create(sequence.directory.join(format!("{name}.csv"))).unwrap();
+                writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m").unwrap();
+                writeln!(
+                    file,
+                    "{},{},{},{},{},{x},{y},{z},{w},{},{},{},{},{},{},{}",
+                    point.elapsed_s,
+                    clock.current().seconds(),
+                    eye.x,
+                    eye.y,
+                    eye.z,
+                    lens.fov,
+                    point.height_m,
+                    point.pressure_pa,
+                    point.mass_kg,
+                    point.temperature_k,
+                    surface.status,
+                    surface.ground_m
+                )
+                .unwrap();
+                format!("{name}.png")
+            }
             Capture::Daylight => format!(
                 "{}-{}.png",
                 VIEWS[index / TIMES.len()],

@@ -1,4 +1,5 @@
 //! Fixed-time driver. No camera, terrain, lighting or window resources.
+pub mod entry;
 use apsinaut_physics::SolarSystem;
 use bevy::prelude::*;
 use chrono::DateTime;
@@ -24,6 +25,7 @@ fn tick(time: Res<Time<Fixed>>, mut clock: ResMut<SimulationClock>) {
 pub struct SimulationClock {
     previous: SolarSystem,
     current: SolarSystem,
+    entry: Option<Box<entry::Timeline>>,
     rate: usize,
     paused: bool,
 }
@@ -38,9 +40,21 @@ impl SimulationClock {
         Ok(Self {
             previous: current,
             current,
+            entry: None,
             rate: 0,
             paused,
         })
+    }
+
+    pub fn start_entry(&mut self, live: bool) {
+        let entry = entry::Timeline::new(live);
+        self.current = entry.system(1.);
+        self.previous = self.current;
+        self.entry = Some(Box::new(entry));
+    }
+
+    pub fn entry(&self) -> Option<&entry::Timeline> {
+        self.entry.as_deref()
     }
 
     pub fn current(&self) -> &SolarSystem {
@@ -57,16 +71,32 @@ impl SimulationClock {
 
     fn advance(&mut self, step: f64) {
         self.previous = self.current;
-        self.current.advance(step * f64::from(self.rate()));
+        let dt = step * f64::from(self.rate());
+        if let Some(entry) = &mut self.entry {
+            self.paused = entry.advance(dt);
+            self.current = entry.system(1.);
+        } else {
+            self.current.advance(dt);
+        }
     }
 
     pub fn sample(&self, fraction: f64) -> SolarSystem {
+        if let Some(entry) = &self.entry {
+            return entry.system(fraction);
+        }
         self.previous.interpolate(&self.current, fraction)
     }
 
     /// Start from the displayed instant, integrating the partial tick rather
     /// than feeding the interpolated trajectory back into simulation.
     pub fn retime(&mut self, fraction: f64, offset_s: f64, toggle_pause: bool) {
+        if let Some(entry) = &mut self.entry {
+            entry.seek(entry.time(fraction) + offset_s);
+            self.current = entry.system(1.);
+            self.previous = self.current;
+            self.paused ^= toggle_pause;
+            return;
+        }
         let partial = (self.current.seconds() - self.previous.seconds()) * fraction;
         self.current = self.previous;
         self.current.advance(partial);

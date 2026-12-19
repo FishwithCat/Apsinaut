@@ -4,6 +4,7 @@ mod celestial;
 mod earth;
 mod landing;
 mod lighting;
+mod meteor;
 mod moon;
 mod simulation;
 mod star;
@@ -83,18 +84,37 @@ fn main() -> AppExit {
         }
     }
     let utc = args.iter().position(|v| v == "--utc");
+    let meteor_mode = args
+        .iter()
+        .map(String::as_str)
+        .find(|v| matches!(*v, "--meteor" | "--meteor-live" | "--capture-meteor"));
+    let meteor = meteor_mode.is_some();
+    let modes = args.iter().filter(|v| {
+        v.starts_with("--capture-") || matches!(v.as_str(), "--meteor" | "--meteor-live")
+    });
+    if meteor
+        && (body.id != earth::BODY.id || utc.is_some() || landing.is_some() || modes.count() != 1)
+    {
+        eprintln!(
+            "Select one Earth entry mode (--meteor, --meteor-live or --capture-meteor) without --land, --utc or other captures"
+        );
+        return AppExit::error();
+    }
     let start = utc.map_or(body.start_utc, |i| {
         args.get(i + 1).map_or("", String::as_str)
     });
     let paused = capture.is_some() || args.iter().any(|v| v == "--paused");
-    let clock = match simulation::SimulationClock::at(start, paused) {
+    let mut clock = match simulation::SimulationClock::at(start, paused) {
         Ok(clock) => clock,
         Err(e) => {
             eprintln!("{e}");
             return AppExit::error();
         }
     };
-    let studio = args.iter().any(|v| v == "--studio");
+    if let Some(mode) = meteor_mode {
+        clock.start_entry(mode == "--meteor-live");
+    }
+    let studio = meteor || args.iter().any(|v| v == "--studio");
     let daylight = matches!(capture, Some(capture::Capture::Daylight));
     if daylight && (utc.is_some() || studio) {
         eprintln!("--capture-daylight uses its own UTC sequence and natural light");
@@ -146,9 +166,12 @@ fn main() -> AppExit {
     if let body::Renderer::Terrain { install, .. } = body.renderer {
         install(&mut app);
     }
+    if meteor {
+        app.add_plugins(meteor::MeteorPlugin);
+    }
     if let Some(mode) = capture {
         app.add_plugins(mode);
-    } else {
+    } else if !meteor {
         app.add_plugins(landing::LandingPlugin(landing));
     }
     app.run()

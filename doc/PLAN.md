@@ -1,8 +1,8 @@
 # Meteoroid entry experiment
 
-**Status** — Phases 1 and 2 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
-compares vacuum, drag, fixed-mass heating and ablation. Bevy playback
-and optional fragmentation remain planned.
+**Status** — Phases 1–3 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
+compares vacuum, drag, fixed-mass heating and ablation. Bevy can replay or
+integrate the ablation run. Fragmentation is a separate headless experiment.
 
 ## Reproducible starting case
 
@@ -248,19 +248,121 @@ Phase 1 output exactly in both atmospheres.
 
 ## Phase 3 — Bevy playback and optional fragmentation
 
-- [ ] Replay the recorded trajectory first. Keep the existing
+- [x] Replay the recorded trajectory first. Keep the existing
   [landing camera](../src/landing.rs) available. Interpolate for display
   only and subtract the render origin in double precision before conversion.
-- [ ] Capture fixed views at entry, peak dynamic pressure and the last
+- [x] Capture fixed views at entry, peak dynamic pressure and the last
   sample. Save camera pose, field of view, timestamp and any visible
   terrain mismatch. Use physical, unexaggerated terrain for future contact
   tests before depicting a ground strike.
-- [ ] For live simulation, integrate through the [fixed clock](../src/simulation.rs).
+- [x] For live simulation, integrate through the [fixed clock](../src/simulation.rs).
   Compare accelerated and normal runs at equal simulated times. Restore
   a checkpoint and replay forward for backward jumps through dissipative flight.
-- [ ] Add glow and a trail after playback matches telemetry. Treat breakup
+- [x] Add glow and a trail after playback matches telemetry. Treat breakup
   as a separate experiment with explicit strength inputs and tests for
   mass and momentum conservation at the split.
+
+### Playback and live integration
+
+```sh
+cargo run -- --offline --meteor
+cargo run -- --offline --meteor-live
+cargo run -- --offline --capture-meteor
+cargo test --test meteor -- --ignored --nocapture
+```
+
+Both modes use the original epoch, exponential atmosphere, uniform
+temperature model and 1/128 s RK4 step. The [timeline](../src/simulation/entry.rs)
+records the solver's complete frames in memory before playback. The existing
+CSV contains scalar telemetry only. Each frame pairs that telemetry with
+the particle and solar system in the same barycentric J2000 axes. Subtract
+Earth's position and rotate the offset at the frame's own time in f64.
+The [renderer](../src/meteor.rs) subtracts the actual Earth-fixed eye,
+including its terrain correction, before converting to f32 Earth radii.
+
+The 64 Hz fixed clock drives both modes. Each display time selects two
+adjacent accepted frames, even if a tick covers many steps. Linear
+interpolation uses their actual timestamps, including the short final step.
+The marker, temperature, wake, sky and ocean follow the same playhead. At
+the endpoint the clock holds the last frame. Live mode keeps a full
+checkpoint at entry and each whole second. Moving backward restores the
+last checkpoint at or before the requested time, discards later history
+and integrates forward on the original grid. A fractional seek keeps the
+first accepted state beyond the playhead for interpolation.
+
+Use **P** to pause or resume, **−** and **=** to change speed, **[** and
+**]** to seek by one second and **R** to rewind. `--paused` also works at
+startup. Studio light makes the equatorial night scene visible. **L**
+toggles natural lighting. The [shader](../assets/shaders/meteor.wesl) uses
+temperature for incandescence, and the square root of heat flux relative
+to 1 GW/m² for a bounded glow and wake. The wake follows a chord back
+up to 80 ms, capped at 16 m for the close view. Brightness and width are
+illustrative. These effects never enter the forces or energy balance.
+
+### Fixed camera observations
+
+The offline capture saves `entry`, `peak` and `last` as PNG and CSV pairs
+under `target/meteor`. Each 1280 × 800 studio view uses a 42° vertical
+field of view (0.7330383 rad). Place the eye 14 m south and 1.8 m above
+the center, then aim 1.5 m west and 1 m above it. The CSV records actual
+eye position in Earth-fixed meters, camera-local to Earth-fixed quaternion
+(x, y, z, w), elapsed seconds, J2000 seconds, lens, telemetry and terrain
+status. Camera forward is local −Z and camera up is +Y.
+
+| Shot | Elapsed (s) | Eye (x, y, z) m | Rotation (x, y, z, w) | Observed |
+| --- | ---: | --- | --- | --- |
+| Entry | 0 | (0, −14, 6491001.800) | (0.685780, 0.036633, 0.038774, 0.725851) | Cold faceted sphere above the limb, clear of terrain |
+| Peak | 7.40625 | (97892.474, −14.000, 6389577.749) | (0.686057, 0.042192, 0.033520, 0.725549) | Luminous wake behind the sphere at 19,325.797 m, no visible intersection |
+| Last | 37.995125592 | (115085.787, −14.000, 6369962.260) | (0.686103, 0.043188, 0.032578, 0.725491) | The ocean occludes the lower half of the cyan ring at sea level |
+
+The last sample puts the **center** about 4.8 µm below the reference
+sphere, while the remnant still has a 0.240 m radius. A solid body would
+already intersect the water. The view switches to a depth-tested marker
+when height falls to the radius. No splash, strike or terrain collision
+is inferred. A future contact test must use physical, unexaggerated
+terrain and account for the body's extent. The separate landing check
+(`--offline --capture-landing 1.035 0`, same lens and lighting) showed
+open ocean at 400 km and 10 km and an unobstructed horizon at 1.8 m,
+with no visible gaps or meteor overlay.
+
+### Optional fragmentation
+
+```sh
+cargo run -p apsinaut-physics --example fragmentation -- --strength-pa 5000000 > fragments.csv
+```
+
+The [experiment](../physics/examples/fragmentation.rs) requires a finite
+positive strength in Pa. It splits once at the first nonterminal sample
+with dynamic pressure at least that high. Detection is quantized to the
+1/128 s grid. An unreachable strength (tested at 11 MPa) leaves the body
+intact. The synthetic 2:1 mass split keeps density, position, velocity
+and temperature. Each child then advances independently with its own
+radius, drag and ablation. There is no separation impulse, shielding,
+mutual gravity or further breakup. CSV groups the parent at the split
+and the two child histories by body, with time measured from entry.
+
+At 5 MPa the split occurred at 6.3515625 s, 31,335.693 m and
+5,038,057.526 Pa. The 1,475.504651 kg parent yielded 983.669767 kg and
+491.834884 kg. Measured mass and barycentric momentum residuals were
+0 kg and 0 kg m/s, within the 1e−14 relative roundoff allowance.
+The larger and smaller fragments crossed the sphere at 46.326770373 s
+and 61.942105539 s, respectively.
+
+### Phase 3 verification
+
+- All 4,865 recorded frames matched headless telemetry exactly. Maximum
+  radial error after rotation was 2.79 nm. Reconstructing the position
+  after shifting the render origin at all three poses gave at most
+  0.581 µm error. The 10 nm and 2 µm budgets cover f64 rotation at
+  Earth scale and one f32 conversion at camera scale, respectively.
+- At 9.375 s, 1×, 10×, 60× and 600× had identical accepted states,
+  including velocity, temperature and mass. Rewinding by 2.001 s from
+  mid-tick, pausing and advancing back to 9.375 s also reproduced the
+  recording exactly. A 3600× tick spans the complete flight and holds
+  the same refined endpoint. Peak dynamic pressure was 10,775,677.906 Pa.
+- Formatting, the 21 physics tests, strict Clippy and workspace tests
+  passed. The [GPU test](../tests/meteor.rs) was run separately and
+  passed the timing, lens, body, wake and water occlusion checks.
 
 ## Verification for each implementation phase
 

@@ -10,7 +10,7 @@ to [orbit the Sun](#orbiting-the-sun).
 Drag with the left mouse button to orbit and scroll to zoom. On Earth
 and the Moon, right-click to land or press **G** to descend at the current subpoint.
 Press **R** to reset. The view tilts toward the horizon below 300 km.
-Camera tracks are available only through [acceptance captures](#wenchang-ascent).
+Use `cargo run -- --meteor` for the [entry camera](#meteoroid-entry) or run the [ascent captures](#wenchang-ascent).
 
 ![The Moon, Earth and Sun at the initial camera pose](docs/system.png)
 
@@ -218,6 +218,34 @@ height above the reference radius, independent of terrain. See the
 [model limits and numerical checks](doc/PLAN.md#phase-2--heating-and-ablation)
 before interpreting these synthetic results.
 
+Replay the default trajectory in Bevy or integrate the same case live.
+
+```sh
+cargo run -- --offline --meteor
+cargo run -- --offline --meteor-live
+cargo run -- --offline --capture-meteor
+```
+
+Both interactive modes use a tracking camera and show elapsed time, height,
+dynamic pressure, temperature and mass in the title. Use **P** to pause or
+resume, **[** and **]** to move one second, **−** and **=** to change rate,
+and **R** to return to entry. Reset preserves pause and rate. Add `--paused`
+to start at the first sample. Press **L** to switch from studio light to the
+nighttime Sun geometry. The scenario fixes Earth and UTC. Run `--land`
+separately for the usual landing camera.
+
+The capture writes three PNGs and matching camera and telemetry CSV files
+under `target/meteor`. The cyan arc marks the reference-sphere crossing.
+It makes no claim about surface contact. The optional [breakup experiment](physics/examples/fragmentation.rs)
+runs separately with a positive strength in pascals.
+
+```sh
+cargo run -p apsinaut-physics --example fragmentation -- --strength-pa 5000000 > fragments.csv
+```
+
+See [Phase 3](doc/PLAN.md#phase-3--bevy-playback-and-optional-fragmentation)
+for camera poses, verification results and the split assumptions.
+
 ## Sun and simulation time
 
 Earth sessions start at **2026-03-23 03:00 UTC**, at 1×. The camera
@@ -319,7 +347,8 @@ a 1280 × 800 target, 42° vertical field of view and waves held at zero.
 Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
 16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
 The four timestamps are fixed for this check. Other terrain captures
-except `--capture-system` default to studio mode. Pass `--utc` to freeze
+except `--capture-system` default to studio mode. Outside the fixed meteor
+sequence, pass `--utc` to freeze
 natural lighting at a chosen instant throughout a capture.
 
 | View | Camera and observations |
