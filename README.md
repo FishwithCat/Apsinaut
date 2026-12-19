@@ -70,8 +70,10 @@ natural lighting at a chosen instant throughout a capture.
 | Landed | Same site at 1.8 m, bearing 90°, pitch −2°. The solar disk and warm water reflection appear at dawn. Sunset is behind the camera. |
 | Ascent | First acceptance pose at 8 m. The shore brightens at dawn and the sky shows stars at night. |
 
-The test compares broad brightness ranges across times. It does not
-validate absolute luminance. Single scattering leaves a dark band near
+The test compares broad brightness ranges across times. In `globe-dusk`
+it also checks the Atlantic west of Africa, where gray haze used to
+outline the ocean triangles. It does not validate absolute luminance.
+Single scattering leaves a dark band near
 the antisolar horizon at dusk, and the star fields are illustrative.
 See the [terrain credits](assets/earth/NOTICE.md) for rendered views.
 
@@ -263,6 +265,12 @@ sphere. The ray ends at the visible terrain or the far side of the atmosphere.
 A second integration toward the light accounts for solar attenuation and
 Earth's shadow. The shader applies Beer–Lambert transmittance to the surface
 or star field and adds the light scattered into the viewing ray.
+
+Large ocean triangles dip below the sea-level sphere between vertices.
+From 20 to 120 km camera altitude, the renderer smoothly shifts water
+lighting and the end of the scattering path from the mesh to the ray's
+intersection with that sphere. This keeps haze and glints continuous
+while preserving depth colors, shoreline geometry and contact heights.
 
 The model follows the [single-scattering equations described by Bruneton](https://ebruneton.github.io/precomputed_atmospheric_scattering/atmosphere/functions.glsl.html).
 Molecules follow an 8 km exponential profile with a Rayleigh phase function.

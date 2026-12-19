@@ -2,6 +2,25 @@
 mod common;
 use std::{fs, io::ErrorKind};
 
+fn check_atlantic_haze(image: &image::RgbImage) {
+    // West of Africa, sample along the limb so the radial gradient is small.
+    // Gray haze adds red even where the blue depth tint changes very little.
+    let mut total = 0;
+    for y in 320..452 {
+        for x in 330..370 {
+            let red = image.get_pixel(x, y)[0];
+            total += u32::from(red.abs_diff(image.get_pixel(x, y + 8)[0]));
+        }
+    }
+    // Eight pixels span part of a facet. The mean change was 5.5 levels
+    // on mesh chords and 0.6 at sea level. Allow for 8-bit GPU rounding.
+    let mean = f64::from(total) / (40. * 132.);
+    assert!(
+        mean < 2.,
+        "visible ocean facets in atmospheric haze: {mean}"
+    );
+}
+
 #[test]
 #[ignore = "requires a graphics adapter with Bevy render support"]
 fn daylight_at_fixed_cameras() {
@@ -24,7 +43,11 @@ fn daylight_at_fixed_cameras() {
     );
     for view in views {
         let [dawn, noon, dusk, night] = times.map(|time| {
-            let image = image::open(path(view, time)).unwrap().to_luma8();
+            let image = image::open(path(view, time)).unwrap();
+            if view == "globe" && time == "dusk" {
+                check_atlantic_haze(&image.to_rgb8());
+            }
+            let image = image.to_luma8();
             assert_eq!(image.dimensions(), (1280, 800));
             image.as_raw().iter().map(|&v| f64::from(v)).sum::<f64>() / (1280. * 800.)
         });
