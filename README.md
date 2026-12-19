@@ -1,17 +1,21 @@
 # Apsinaut
 
-Run `cargo run` from the repository root to explore Earth or
-`cargo run -- --body moon` to [explore the Moon](#exploring-the-moon).
+Run `cargo run` from the repository root. The opening view shows Earth,
+the crescent Moon at upper left and the Sun at lower right. Press **M**
+to track the Moon or **S** to track the Sun. Press **Esc** to return.
+Use `cargo run -- --body moon` to [explore the Moon](#exploring-the-moon)
+and press **M** there to look back at Earth.
+
 In globe mode, drag with the left mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
 Right-click to land or press **G** to descend at the current subpoint.
 Press **R** to reset. The view tilts toward the horizon below 300 km.
 Camera tracks are available only through [acceptance captures](#wenchang-ascent).
 
-![Earth as rendered at startup](docs/earth.png)
+![The Moon, Earth and Sun at the initial camera pose](docs/system.png)
 
 ## Exploring the Moon
 
-Select one body per run. Earth is the default. The Moon uses the same
+Select the surface to explore with `--body`. Earth is the default. The Moon uses the same
 orbit, landing, time and lighting controls. All lunar data ships with
 the application and no Earth elevation service runs in a lunar scene.
 
@@ -44,12 +48,11 @@ the viewing direction. The arrow keys still control heading and pitch.
 For a gentler landing on the crater floor, try
 `cargo run -- --body moon --land -20.6 9.35`.
 
-The lunar Sun moves west at a constant rate with a
-[29.53-day mean solar day](https://science.nasa.gov/eclipses/glossary/)
-and zero declination. It crosses 0° longitude at the
-[March 3, 2026 full Moon](https://aa.usno.navy.mil/calculated/moon/phases?year=2026).
-This approximation omits libration, eclipses, orbital eccentricity and
-axial tilt. Use **L** for a camera-relative studio light on the night side.
+The lunar Sun follows the integrated Earth–Moon orbit and the Moon's
+rotating surface frame. Its longitude and latitude vary with time. The
+[March 3, 2026 full Moon](https://aa.usno.navy.mil/calculated/moon/phases?year=2026)
+puts the Sun near the center of the near side. Use **L** for a
+camera-relative studio light on the night side.
 
 ### Lunar verification
 
@@ -79,7 +82,7 @@ the Earth scene.
 ### Adding a body
 
 Define a [Body](src/body.rs) and register it in `BODIES`. It supplies a
-reference radius, home view, default UTC, body-fixed light direction,
+reference radius, home view, default UTC, surface frame,
 sky setting, capture poses and a renderer installer. The current sky
 options are vacuum and Earth's atmosphere. The camera and picking use
 the active radius. Body-fixed positions are in meters with +Y north,
@@ -99,16 +102,77 @@ Opt into `FOLLOW_SLOPE` for uphill camera adjustment.
 
 A custom renderer such as an emissive star can install its own systems
 in `RenderSurface` and publish `SurfaceState` without loading a terrain mesh.
-Scenes currently have one active body and no relative orbital motion.
+Each scene has one detailed landing surface, a distant companion mesh
+and the solar disk. All three bodies move under gravity.
+
+## Orbital dynamics
+
+The [physics crate](physics/src/lib.rs) runs without Bevy, graphics or
+terrain assets. To run its tests or print daily state vectors for 30 days
+starting at 2000-01-01 12:00 UTC, use
+
+```sh
+cargo test -p apsinaut-physics
+cargo run -p apsinaut-physics --example orbits
+```
+
+`SolarSystem::at(seconds)` initializes the Sun, Earth and Moon at the
+requested epoch. `state(BodyId)` returns position in meters and velocity in
+meters per second. The inertial origin is the initial center of mass of
+these three bodies at rest. The axes follow the J2000 equator, with +X
+toward the vernal equinox, +Z north and +Y completing the right-handed
+frame. All components use f64. `gravity_at(position_m)` sums the three
+accelerations in m/s² at a barycentric point and returns `None` at a
+point mass. For relative acceleration, account for the acceleration of
+the reference body as well.
+
+[Initialization](physics/src/ephemeris.rs) uses the offline
+[sofars](https://crates.io/crates/sofars) EPV00 heliocentric Earth and
+MOON98 geocentric Moon models. Both position and velocity are converted
+from au and au/day to SI and shifted to the three-body barycenter.
+Use dates around 1900–2100 for best accuracy. Outside EPV00's range,
+the lower-accuracy PLAN94 Earth–Moon barycenter supplies the initial
+Earth position and velocity after subtracting the lunar contribution.
+
+`advance(elapsed_s)` computes each pair's mutual Newtonian attraction
+using [JPL DE440 gravitational parameters](https://ssd.jpl.nasa.gov/astro_par.html).
+Velocity Verlet advances all three bodies together, including the Sun.
+Each fixed tick or signed one-hour jump uses equal substeps of at most
+5 simulated seconds. The [Bevy driver](src/simulation.rs) retains two
+consecutive states. Rendering interpolates them, subtracts the active
+body's position in f64 and rotates the relative Sun vector into local
+axes before the GPU conversion. Pausing integrates the fraction of the
+tick up to the displayed instant. Moving the camera or render origin
+cannot change the physical state.
+
+The model omits other planets, nonspherical gravity, tides and relativity.
+It evolves freely after initialization, so longer runs drift from a full
+ephemeris. Surface rotation is prescribed independently of the orbit.
+The landing camera remains a scripted descent.
+
+[Physics tests](physics/src/tests.rs) check the gravity field, frame
+round trips, energy, angular momentum and barycenter drift over 30 days.
+They also compare daily Earth–Sun and Moon–Earth vectors to fresh
+ephemeris samples. A separate test runs all five clock rates over the
+same simulated hour and checks each body against a 5 s step reference
+within 0.1 m and 1 µm/s. These tolerances measure numerical agreement
+between rates, independent of astronomical accuracy.
 
 ## Sun and simulation time
 
-Earth sessions start at **2026-03-20 07:00 UTC**, at 1×. The window
-title shows the current lighting mode, UTC date, time and rate. Move the
-camera freely or switch views without changing the position of the Sun.
+Earth sessions start at **2026-03-23 03:00 UTC**, at 1×. The camera
+starts 18,500 km above 18° W, 14° S on the night side so all three
+bodies fit in the initial 1280 × 800 view. The Moon spans about 11
+pixels. The window title shows the lighting mode, UTC, simulation rate
+and telescope controls. Tracking shows distance to the target center
+and, for Earth or the Moon, the geometric illuminated fraction before
+eclipse shading.
 
 | Key | Action |
 | --- | --- |
+| **M** | Track the Moon from Earth or Earth from the Moon. |
+| **S** | Track the Sun and turn on natural lighting. |
+| **Esc** | Return to the normal lens. Pressing the same tracking key again, dragging or scrolling also leaves the telescope. |
 | **P** | Pause or resume simulation time. The title shows 0× while paused. |
 | **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600× and 3600×. |
 | **[** / **]** | Jump back or forward one hour, including while paused. |
@@ -124,19 +188,61 @@ cargo run -- --land -43.164 -22.957 --utc 2026-03-20T10:47:00Z
 cargo run -- --studio
 ```
 
-The [clock and solar model](src/celestial.rs) accept RFC 3339 timestamps
-with an explicit offset. The clock stores f64 seconds since 2000-01-01
-12:00 UTC and advances in Bevy's fixed schedule. Rendering interpolates
-the previous and current timestamps before evaluating the Sun analytically.
-Rate changes affect elapsed simulated time. There is no orbit integrator yet.
+The [clock](src/simulation.rs) accepts RFC 3339 timestamps with an
+explicit offset. It counts f64 seconds from 2000-01-01 12:00 UTC with
+86,400 seconds per day. The ephemeris and rotation models use TT derived
+from the library's leap-second table and approximate TDB by TT.
 
-The Earth model uses the [US Naval Observatory's approximate solar coordinates](https://aa.usno.navy.mil/faq/sun_approx)
-and equation of time. UTC approximates UT1 with 86,400 seconds per day.
-It omits leap seconds, atmospheric refraction and solar parallax. The
-seasonal declination changes which polar regions receive sunlight.
-The [lighting plugin](src/lighting.rs) sends one body-fixed unit vector and
-the lighting mode to a shared 16-byte buffer for terrain, water and sky.
-The clock can change without moving the render origin or rebuilding terrain.
+[Surface rotations](physics/src/frame.rs) use the IAU 2000B model for
+Earth with UTC approximating UT1 and zero polar motion. The Moon uses
+the pole, prime meridian and periodic terms from
+[NAIF PCK 00011](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc).
+
+### Scale, phases and occultations
+
+The [lighting plugin](src/lighting.rs) subtracts the active center and
+observer position in double precision. The GPU receives camera-relative
+vectors, physical radii and frame rotations in a shared buffer. The
+[distant mesh](src/terrain/lod.rs) uses the companion's existing LOD2
+colors and relief, reduced to 16,000 vertices before face expansion.
+It rotates in the active frame and shares the terrain depth buffer.
+The [companion shader](assets/shaders/companion.wesl) derives phase from
+the Sun direction at each surface point. The dark side remains opaque.
+
+The [sky shader](assets/shaders/space.wesl) draws the Sun behind both
+meshes. Its angular radius is `asin(R / distance)` using the
+[IAU nominal radius](https://www.iau.org/common/Uploaded%20files/IAUGA2015-Resolution-B3-recommended-nominal-conversion.pdf)
+of 695,700 km and the observer's distance. The sky sphere is a drawing
+surface outside the Earth–Moon system. Its radius does not set solar
+distance or size. The telescope changes vertical field of view from
+42° to 1.6° for the Sun and Moon or 5° for Earth. It keeps the observer
+in place, so a target behind terrain stays hidden.
+
+Direct illumination uses the projected overlap of a uniform solar disk
+and a spherical blocker. Atmospheric scattering uses one eclipse sample
+at the midpoint of the visible path. Exposure, night fill, solar glare,
+the distant Earth limb and star field are illustrative. The model omits
+refraction, light travel time and terrain relief in cast eclipse shadows.
+
+```sh
+cargo run -- --capture-system
+cargo run -- --body moon --capture-system
+cargo run -- --utc 2026-08-12T22:07:00Z --paused
+cargo test --test system -- --ignored
+```
+
+System captures save the home view and both telescope views in
+`target/system` or `target/moon/system`. Natural lighting is the default.
+The [GPU check](tests/system.rs) uses the home positions at 1280 × 800.
+The dates describe simulated views from orbit.
+
+| Observer and UTC | Observation |
+| --- | --- |
+| Earth, startup | The Moon has a right-hand crescent. Both distant bodies fit in the wide view. The solar disk spans about 267 pixels in the telescope. |
+| Earth, 2026-03-03 03:00 | The nearly full Moon shows maria on both sides of the disk. |
+| Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. Press **S** at this instant to inspect the overlap. |
+| Earth, 2026-03-23 01:00 | The telescope points through Earth toward the Sun. Only terrain and the atmospheric limb are visible. |
+| Moon, 2026-03-06 12:00 | The Earth telescope shows a blue crescent. |
 
 ### Reproducing daylight checks
 
@@ -149,7 +255,7 @@ Both commands write 20 frames to `target/daylight` with the shared terrain rende
 a 1280 × 800 target, 42° vertical field of view and waves held at zero.
 Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
 16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
-The four timestamps are fixed for this check. Other captures default to
+The four timestamps are fixed for this check. Other captures except `--capture-system` default to
 studio mode for the reference images. Pass `--utc` to freeze
 natural lighting at a chosen instant throughout a capture.
 
@@ -160,6 +266,13 @@ natural lighting at a chosen instant throughout a capture.
 | Approach | Same site at 2 km. The bay and shoreline dim together at dusk. |
 | Landed | Same site at 1.8 m, bearing 90°, pitch −2°. The solar disk and warm water reflection appear at dawn. Sunset is behind the camera. |
 | Ascent | First acceptance pose at 8 m. The shore brightens at dawn and the sky shows stars at night. |
+
+The fixed-camera checks passed with orbital lighting. At Wenchang the
+dawn disk appeared above the water and the noon coastline was bright at
+400 km and 2 km. The offline fixture used overview terrain outside its
+cached tiles. At Copernicus (20.08° W, 9.62° N, 2026-03-06 12:00 UTC),
+the rim and slopes remained visible at 400 km and 2 km and the sky
+was dark above the sunlit slope at touchdown.
 
 The test compares broad brightness ranges across times. In `globe-dusk`
 it also checks the Atlantic west of Africa, where gray haze used to

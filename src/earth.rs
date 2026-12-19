@@ -15,11 +15,11 @@ use bevy::{
 pub const BODY: Body = Body {
     name: "Earth",
     radius_m: 6_371_000.,
-    home: [23., 19., 14_800_000.],
-    start_utc: "2026-03-20T07:00:00Z",
+    home: [-18., -14., 18_500_000.],
+    start_utc: "2026-03-23T03:00:00Z",
     globe_shots: &GLOBE_SHOTS,
     atmosphere: true,
-    sun: crate::celestial::direction,
+    frame: apsinaut_physics::SurfaceFrame::Earth,
     install: |app| {
         dem::overview_cells();
         terrain::install::<dem::Stream>(app);

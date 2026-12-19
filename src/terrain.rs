@@ -1,5 +1,6 @@
 //! Shared progressive globe renderer. All physical coordinates are in meters.
 mod lod;
+pub(crate) use lod::companion_mesh;
 mod tile;
 use crate::{
     body::{Body, RenderSurface, SurfaceState},
@@ -135,6 +136,7 @@ fn select_detail<T: Terrain>(
     );
     let revision = field.revision();
     if T::FOLLOW_SLOPE
+        && orbit.target.is_none()
         && (orbit.is_changed() || state.previous.is_none_or(|(_, old)| old != revision))
     {
         transform.rotation = orbit.slope_rotation(body, |point, distance| {

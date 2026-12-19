@@ -1,3 +1,4 @@
+import package::shaders::lighting::eclipse;
 // Earth-centered positions and path lengths in meters. The input radiances
 // are linear RGB. The atmosphere is spherical and horizontally homogeneous.
 const EARTH_RADIUS = 6371000.0;
@@ -20,15 +21,6 @@ fn skylight(elevation_sine: f32) -> vec3<f32> {
 // Direct light already includes solar transmittance and planetary occlusion.
 fn surface_light(sky: vec3<f32>, direct: vec3<f32>, incidence: f32) -> vec3<f32> {
     return vec3(0.20,0.26,0.38)*sky + max(incidence,0.0)*direct*vec3(1.12,1.10,1.08);
-}
-
-fn sky_background(eye: vec3<f32>, ray: vec3<f32>, sun: vec3<f32>, stars: vec3<f32>) -> vec3<f32> {
-    let space = smoothstep(4500.0,42000.0,length(eye)-EARTH_RADIUS);
-    let night = 1.0-smoothstep(-0.18,0.01,dot(normalize(eye),sun));
-    // Solar angular radius ~0.267 degrees. Atmosphere attenuates the disk
-    // along the same path as starlight, and opaque terrain occludes it.
-    let disk = 1.0-smoothstep(0.0041,0.0052,length(ray-sun));
-    return stars * max(space,night) + vec3(16.0,15.5,14.8)*disk;
 }
 
 fn density(p: vec3<f32>) -> vec3<f32> {
@@ -95,5 +87,6 @@ fn atmosphere(eye: vec3<f32>, ray: vec3<f32>, limit: f32, sun: vec3<f32>,
         start = end;
     }
     // Relative solar irradiance in the scene's exposure.
-    return transmittance * background + 9.0 * scattered;
+    let midpoint = eye + ray * (0.5 * (entry + exit));
+    return transmittance * background + 9.0 * scattered * eclipse(midpoint / EARTH_RADIUS);
 }

@@ -2,10 +2,11 @@ use std::{fs::File, io::Write};
 
 use crate::{
     body::{Body, RenderSurface, SurfaceState},
-    celestial::{SimulationClock, sample_sun},
+    celestial::sample_sky,
     earth::{BODY as EARTH, RADIUS_M},
     landing::{DURATION, Destination, EYE_M},
-    view::Orbit,
+    simulation::SimulationClock,
+    view::{Orbit, Target},
 };
 use bevy::{
     camera::RenderTarget,
@@ -18,6 +19,7 @@ use bevy::{
 
 #[derive(Clone, Copy, Resource)]
 pub enum Capture {
+    System(Body),
     Daylight,
     Ascent,
     AscentVideo,
@@ -32,6 +34,7 @@ pub enum Capture {
 impl Capture {
     pub fn from_arg(arg: &str, body: &Body) -> Option<Self> {
         match arg {
+            "--capture-system" => Some(Self::System(*body)),
             "--capture-daylight" => Some(Self::Daylight),
             "--capture-ascent" => Some(Self::Ascent),
             "--capture-ascent-video" => Some(Self::AscentVideo),
@@ -47,12 +50,13 @@ impl Capture {
         body.name == EARTH.name
             || matches!(
                 self,
-                Self::Globe(_) | Self::Landing(_) | Self::LandingVideo(_)
+                Self::System(_) | Self::Globe(_) | Self::Landing(_) | Self::LandingVideo(_)
             )
     }
 
     fn frames(self) -> usize {
         match self {
+            Self::System(_) => 3,
             Self::Daylight => TIMES.len() * VIEWS.len(),
             Self::Landing(_) => LANDING.len(),
             Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
@@ -67,10 +71,14 @@ impl Capture {
 
     fn set_frame(self, index: usize, orbit: &mut Orbit) {
         match self {
+            Self::System(body) => {
+                *orbit = Orbit::home(&body);
+                orbit.target = [None, Some(Target::Companion), Some(Target::Sun)][index];
+            }
             Self::Daylight => {
                 let view = index / TIMES.len();
                 match view {
-                    0 => *orbit = Orbit::home(&EARTH),
+                    0 => *orbit = Orbit::from_degrees(23., 19., 14_800_000.),
                     1..=3 => {
                         let altitude = [400_000., 2_000., EYE_M][view - 1];
                         *orbit = Orbit::from_degrees(110.95113, 19.60392, altitude);
@@ -120,7 +128,7 @@ impl Plugin for Capture {
             .add_systems(Update, capture.after(RenderSurface))
             .add_systems(Last, render_time);
         if matches!(self, Self::Daylight) {
-            app.add_systems(Update, set_daylight.before(sample_sun).before(capture));
+            app.add_systems(Update, set_daylight.before(sample_sky).before(capture));
         }
     }
 }
@@ -146,7 +154,7 @@ fn set_daylight(sequence: Res<Sequence>, mut clock: ResMut<SimulationClock>) {
 fn render_time(sequence: Res<Sequence>, mut time: ResMut<Time>) {
     let seconds = match sequence.mode {
         Capture::Ascent => SHOTS[sequence.index.min(SHOTS.len() - 1)].2,
-        Capture::Daylight | Capture::Globe(_) | Capture::Landing(_) => 0.,
+        Capture::System(_) | Capture::Daylight | Capture::Globe(_) | Capture::Landing(_) => 0.,
         _ => sequence.index as f64 / FPS as f64,
     };
     *time = Time::default();
@@ -202,6 +210,7 @@ fn prepare(
     mut sequence: ResMut<Sequence>,
 ) {
     let (directory, video) = match sequence.mode {
+        Capture::System(_) => ("system", None),
         Capture::Daylight => ("daylight", None),
         Capture::Landing(_) => ("landing", None),
         Capture::LandingVideo(_) => ("landing", Some("landing")),
@@ -268,6 +277,10 @@ fn saved(
         file.write_all(pixels).unwrap();
     } else {
         let name = match sequence.mode {
+            Capture::System(body) => format!(
+                "{}.png",
+                ["home", &body.companion().name.to_ascii_lowercase(), "sun"][index]
+            ),
             Capture::Daylight => format!(
                 "{}-{}.png",
                 VIEWS[index / TIMES.len()],

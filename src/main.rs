@@ -5,6 +5,7 @@ mod earth;
 mod landing;
 mod lighting;
 mod moon;
+mod simulation;
 mod terrain;
 mod view;
 
@@ -80,7 +81,7 @@ fn main() -> AppExit {
         args.get(i + 1).map_or("", String::as_str)
     });
     let paused = capture.is_some() || args.iter().any(|v| v == "--paused");
-    let clock = match celestial::SimulationClock::at(start, paused) {
+    let clock = match simulation::SimulationClock::at(start, paused) {
         Ok(clock) => clock,
         Err(e) => {
             eprintln!("{e}");
@@ -93,7 +94,8 @@ fn main() -> AppExit {
         eprintln!("--capture-daylight uses its own UTC sequence and natural light");
         return AppExit::error();
     }
-    let studio = studio || (capture.is_some() && !daylight && utc.is_none());
+    let use_natural = daylight || matches!(capture, Some(capture::Capture::System(_)));
+    let studio = studio || (capture.is_some() && !use_natural && utc.is_none());
     let mut app = App::new();
     if capture.is_some() {
         app.add_plugins(
@@ -126,6 +128,7 @@ fn main() -> AppExit {
         .init_resource::<body::SurfaceState>()
         .configure_sets(Update, body::RenderSurface.after(view::navigate))
         .insert_resource(clock)
+        .add_plugins(simulation::DynamicsPlugin)
         .add_plugins(celestial::CelestialPlugin {
             studio,
             interactive: capture.is_none(),

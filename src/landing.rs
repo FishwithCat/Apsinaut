@@ -2,7 +2,7 @@
 //! independently of orbital dynamics. All heights are in meters.
 use crate::{
     body::{Body, SurfaceState},
-    view::{Orbit, navigate},
+    view::{Orbit, Target, navigate},
 };
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -107,6 +107,7 @@ fn drive(
     let pitch = axis(KeyCode::ArrowUp, KeyCode::ArrowDown);
     if yaw != 0 || pitch != 0 {
         let step = time.delta_secs() * 70_f32.to_radians();
+        orbit.target = None;
         orbit.heading += yaw as f32 * step;
         orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., Orbit::MAX_TILT);
         *approach = Approach::Idle;
@@ -160,8 +161,8 @@ fn drive(
 }
 
 fn title(
-    clock: Res<crate::celestial::SimulationClock>,
-    sun: Res<crate::celestial::SunState>,
+    clock: Res<crate::simulation::SimulationClock>,
+    sun: Res<crate::celestial::SkyState>,
     mut window: Single<&mut Window>,
     orbit: Res<Orbit>,
     body: Res<Body>,
@@ -190,7 +191,27 @@ fn title(
         "Apsinaut · {} · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
         body.name, dest.lon, dest.lat
     );
-    let text = format!("{text} · {}", clock.label(&sun));
+    let other = body.companion();
+    let hint = match orbit.target {
+        None => format!("M {} · S Sun", other.name),
+        Some(target) => {
+            let eye = orbit.observer_m(&body, &surface);
+            let (name, line) = match target {
+                Target::Sun => ("Sun", sun.sun_m - eye),
+                Target::Companion => (other.name, sun.companion_m - eye),
+            };
+            let km = line.length() / 1000.;
+            let phase = if target == Target::Companion {
+                let light = (sun.sun_m - sun.companion_m).normalize();
+                let lit = 50. * (1. - line.normalize().dot(light));
+                format!(" · {lit:.0}% lit")
+            } else {
+                String::new()
+            };
+            format!("{name} · {km:.0} km{phase} · Esc")
+        }
+    };
+    let text = format!("{text} · {} · {hint}", sun.label(&clock));
     if window.title != text {
         window.title = text;
     }
@@ -218,7 +239,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(crate::earth::BODY)
             .insert_resource(
-                crate::celestial::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
+                crate::simulation::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
             )
             .init_resource::<Time<Fixed>>()
             .add_plugins(crate::celestial::CelestialPlugin {

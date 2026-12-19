@@ -56,38 +56,90 @@ fn float_at(bytes: &[u8], at: usize) -> f32 {
     f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+fn decode(body: Body, globe: &[u8]) -> (Vec<Site>, Vec<Face>, Vec<Collapse>) {
+    assert_eq!(&globe[..4], b"LOD2");
+    let n = u32_at(globe, 4);
+    let count = u32_at(globe, 8);
+    let total_faces = 2 * n - 4;
+    let (vertices, rest) = globe[20..].split_at(n * 10);
+    let (colors, rest) = rest.split_at(total_faces * 4);
+    let (shell, ops) = rest.split_at(total_faces * 12);
+    assert_eq!(ops.len(), count * 12);
+    let mut sites = Vec::with_capacity(n);
+    for v in vertices.as_chunks::<10>().0 {
+        let [lon, lat] = [0, 4].map(|i| f64::from(float_at(v, i)));
+        let height = i16::from_le_bytes([v[8], v[9]]);
+        sites.push(Site {
+            point: body.position_m(lon, lat, f64::from(height)),
+            height: f32::from(height),
+            shelter: 0.,
+        });
+    }
+    let faces: Vec<_> = shell
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|t| [0, 4, 8].map(|i| u32_at(t, i)))
+        .zip(colors.as_chunks::<4>().0.iter())
+        .map(|(corners, c)| Face {
+            corners,
+            color: color(c, f32::from(c[3])),
+        })
+        .collect();
+    let operations: Vec<_> = ops
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|op| Collapse {
+            source: u32_at(op, 0),
+            target: u32_at(op, 4),
+            scale_m: f64::from(float_at(op, 8)),
+        })
+        .collect();
+    (sites, faces, operations)
+}
+
+/// Reuse the global collapse sequence for the distant Earth or Moon. No
+/// regional DEM cache, procedural terrain or visual height exaggeration.
+pub(crate) fn companion_mesh(body: Body) -> Mesh {
+    let globe = match body.frame {
+        apsinaut_physics::SurfaceFrame::Earth => crate::earth::dem::Stream::GLOBE,
+        apsinaut_physics::SurfaceFrame::Moon => crate::moon::Lola::GLOBE,
+    };
+    let (sites, faces, operations) = decode(body, globe);
+    // About 32k flat-colored triangles for a disk up to ~400 pixels across.
+    let mut indices: Vec<_> = (0..sites.len()).collect();
+    for op in operations
+        .iter()
+        .take(sites.len().saturating_sub(16_000))
+        .rev()
+    {
+        indices[op.source] = indices[op.target];
+    }
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    for face in faces {
+        let [a, b, c] = face.corners.map(|i| indices[i]);
+        if a == b || b == c || c == a {
+            continue;
+        }
+        for i in [a, b, c] {
+            positions.push(body.render_position(sites[i].point).to_array());
+            colors.push(face.color);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+}
+
 impl Planet {
     pub fn load<T: Terrain>(body: Body) -> Self {
         let globe = T::GLOBE;
-        assert_eq!(&globe[..4], b"LOD2");
-        let n = u32_at(globe, 4);
-        let count = u32_at(globe, 8);
-        let total_faces = 2 * n - 4;
-        let (vertices, rest) = globe[20..].split_at(n * 10);
-        let (colors, rest) = rest.split_at(total_faces * 4);
-        let (shell, ops) = rest.split_at(total_faces * 12);
-        assert_eq!(ops.len(), count * 12);
-        let mut sites = Vec::with_capacity(n);
-        for v in vertices.as_chunks::<10>().0 {
-            let [lon, lat] = [0, 4].map(|i| f64::from(float_at(v, i)));
-            let height = i16::from_le_bytes([v[8], v[9]]);
-            sites.push(Site {
-                point: body.position_m(lon, lat, f64::from(height)),
-                height: f32::from(height),
-                shelter: 0.,
-            });
-        }
-        let faces: Vec<_> = shell
-            .as_chunks::<12>()
-            .0
-            .iter()
-            .map(|t| [0, 4, 8].map(|i| u32_at(t, i)))
-            .zip(colors.as_chunks::<4>().0.iter())
-            .map(|(corners, c)| Face {
-                corners,
-                color: color(c, f32::from(c[3])),
-            })
-            .collect();
+        let (mut sites, faces, operations) = decode(body, globe);
         // Measure shelter on the source surface once. Recomputing it from
         // the current neighbors would make lighting jump at every collapse.
         let heights: Vec<_> = sites
@@ -100,16 +152,6 @@ impl Planet {
         for (site, value) in sites.iter_mut().zip(shelter) {
             site.shelter = value;
         }
-        let operations: Vec<_> = ops
-            .as_chunks::<12>()
-            .0
-            .iter()
-            .map(|op| Collapse {
-                source: u32_at(op, 0),
-                target: u32_at(op, 4),
-                scale_m: f64::from(float_at(op, 8)),
-            })
-            .collect();
         Self {
             body,
             lift_m: T::lift_m,

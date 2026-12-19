@@ -8,7 +8,10 @@ use bevy::{
     shader::ShaderRef,
 };
 
-use crate::body::Body;
+use crate::{
+    body::{Body, RenderSurface, SurfaceState},
+    celestial::{SkyState, sample_sky},
+};
 
 pub struct ViewPlugin;
 
@@ -16,7 +19,12 @@ impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         let home = Orbit::home(app.world().resource::<Body>());
         app.add_plugins(MaterialPlugin::<Space>::default())
+            .add_plugins(MaterialPlugin::<Companion>::default())
             .insert_resource(home)
+            .add_systems(
+                Update,
+                aim.after(navigate).after(sample_sky).before(RenderSurface),
+            )
             .add_systems(Startup, setup)
             .add_systems(Update, navigate);
     }
@@ -36,6 +44,31 @@ impl Material for Space {
     }
 }
 
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct Companion {
+    #[uniform(0)]
+    atmosphere: u32,
+    #[storage(2, read_only)]
+    lighting: Handle<bevy::render::storage::ShaderBuffer>,
+}
+
+impl Material for Companion {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/companion.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "shaders/companion.wesl".into()
+    }
+}
+
+const FOV: f32 = 42_f32.to_radians();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Companion,
+    Sun,
+}
+
 /// Sub-camera longitude and latitude in radians. Zoom is measured in meters
 /// above the reference sphere in orbit and above the local mesh near the ground.
 #[derive(Resource)]
@@ -47,6 +80,7 @@ pub struct Orbit {
     pub tilt: f32,
     /// Optional body-fixed camera orientation for prescribed camera paths.
     pub orientation: Option<Quat>,
+    pub target: Option<Target>,
 }
 
 impl Orbit {
@@ -66,10 +100,15 @@ impl Orbit {
             heading: 46_f32.to_radians(),
             tilt: Self::DEFAULT_TILT,
             orientation: None,
+            target: None,
         }
     }
     pub(crate) fn eye_m(&self, body: &Body) -> DVec3 {
         body.position_m(self.lon, self.lat, self.altitude_m)
+    }
+
+    pub fn observer_m(&self, body: &Body, surface: &SurfaceState) -> DVec3 {
+        body.position_m(self.lon, self.lat, self.altitude_m + surface.ground_m)
     }
 
     pub fn subpoint_m(&self, body: &Body) -> DVec3 {
@@ -132,19 +171,30 @@ fn setup(
     orbit: Res<Orbit>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Space>>,
+    mut companions: ResMut<Assets<Companion>>,
 ) {
     commands.spawn((
         Camera3d::default(),
         Tonemapping::None,
         DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
-            fov: 42_f32.to_radians(),
+            fov: FOV,
             near: (0.05 / body.radius_m) as f32,
             ..default()
         }),
         orbit.transform(&body),
     ));
-    let sky = Sphere::new(100.0)
+    commands.spawn((
+        // The vertex shader applies camera-relative translation and rotation.
+        bevy::camera::visibility::NoFrustumCulling,
+        Mesh3d(meshes.add(crate::terrain::companion_mesh(body.companion()))),
+        MeshMaterial3d(companions.add(Companion {
+            atmosphere: u32::from(body.atmosphere),
+            lighting: lighting.0.clone(),
+        })),
+    ));
+    // Behind the entire Earth–Moon system, even in lunar radius units.
+    let sky = Sphere::new(512.0)
         .mesh()
         .ico(2)
         .unwrap()
@@ -168,7 +218,19 @@ pub fn navigate(
     scroll: Res<AccumulatedMouseScroll>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    if mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
+    for (key, target) in [
+        (KeyCode::KeyM, Target::Companion),
+        (KeyCode::KeyS, Target::Sun),
+    ] {
+        if keys.just_pressed(key) {
+            orbit.target = (orbit.target != Some(target)).then_some(target);
+        }
+    }
+    let drag = mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO;
+    if drag || scroll.delta.y != 0. || keys.just_pressed(KeyCode::Escape) {
+        orbit.target = None;
+    }
+    if drag {
         let speed = 0.001 * orbit.altitude_m / body.radius_m;
         orbit.lon -= motion.delta.x as f64 * speed;
         orbit.lat = (orbit.lat + motion.delta.y as f64 * speed)
@@ -194,6 +256,40 @@ pub fn navigate(
     }
 }
 
+/// A telescope changes only the view direction and optical field of view.
+/// The observer stays at the same site, including when the target is hidden.
+fn aim(
+    body: Res<Body>,
+    sky: Res<SkyState>,
+    surface: Res<SurfaceState>,
+    orbit: Res<Orbit>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+) {
+    let (transform, projection) = &mut *camera;
+    let fov = match orbit.target {
+        None => FOV,
+        Some(target) => {
+            let center = match target {
+                Target::Sun => sky.sun_m,
+                Target::Companion => sky.companion_m,
+            };
+            let line = center - orbit.observer_m(&body, &surface);
+            transform.look_to(line.normalize().as_vec3(), Vec3::Y);
+            if target == Target::Companion && body.frame.body() == apsinaut_physics::BodyId::Moon {
+                5_f32.to_radians()
+            } else {
+                1.6_f32.to_radians()
+            }
+        }
+    };
+    if let Projection::Perspective(lens) = projection.bypass_change_detection()
+        && lens.fov != fov
+    {
+        lens.fov = fov;
+        projection.set_changed();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +312,63 @@ mod tests {
         }
         orbit.orientation = Some(base);
         assert_eq!(orbit.slope_rotation(&body, |_, _| unreachable!()), base);
+    }
+
+    #[test]
+    fn optical_tracking_changes_only_the_lens_and_orientation() {
+        use crate::{celestial::CelestialPlugin, simulation::SimulationClock};
+        for body in [crate::earth::BODY, crate::moon::BODY] {
+            let mut app = App::new();
+            app.insert_resource(body)
+                .insert_resource(Orbit::home(&body))
+                .init_resource::<SurfaceState>()
+                .init_resource::<Time<Fixed>>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<AccumulatedMouseMotion>()
+                .init_resource::<AccumulatedMouseScroll>()
+                .insert_resource(SimulationClock::at(body.start_utc, true).unwrap())
+                .add_plugins(CelestialPlugin {
+                    studio: false,
+                    interactive: true,
+                })
+                .add_systems(Update, (navigate, aim.after(navigate).after(sample_sky)));
+            let camera = app.world_mut().spawn(Camera3d::default()).id();
+            let start = Orbit::home(&body).transform(&body);
+            let press = |app: &mut App, key| {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(key);
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .reset_all();
+            };
+            for key in [KeyCode::KeyM, KeyCode::KeyS, KeyCode::Escape] {
+                press(&mut app, key);
+                let transform = app.world().get::<Transform>(camera).unwrap();
+                let Projection::Perspective(lens) = app.world().get::<Projection>(camera).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(transform.translation, start.translation);
+                let sky = app.world().resource::<SkyState>();
+                let center = match key {
+                    KeyCode::KeyM => sky.companion_m,
+                    KeyCode::KeyS => sky.sun_m,
+                    _ => {
+                        assert_eq!(lens.fov, FOV);
+                        assert_eq!(transform.rotation, start.rotation);
+                        continue;
+                    }
+                };
+                let sight = center - Orbit::home(&body).eye_m(&body);
+                // A few f32 quaternion operations should center the body
+                // within 1 µrad (under 0.03 px at the narrowest FOV).
+                assert!(transform.forward().as_dvec3().angle_between(sight) < 1e-6);
+                assert!(lens.fov < FOV);
+            }
+        }
     }
 
     #[test]

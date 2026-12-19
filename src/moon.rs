@@ -20,7 +20,7 @@ pub const BODY: Body = Body {
     home: [0., 5., 3_700_000.],
     start_utc: "2026-03-06T12:00:00Z",
     atmosphere: false,
-    sun: sun_direction,
+    frame: apsinaut_physics::SurfaceFrame::Moon,
     install: terrain::install::<Lola>,
     globe_shots: &[
         ("near", 0., 5., 3_700_000.),
@@ -31,16 +31,6 @@ pub const BODY: Body = Body {
         ("copernicus", -20.08, 9.62, 140_000.),
     ],
 };
-
-// Uniform mean solar day, zero declination. The subsolar point crosses
-// the prime meridian at the 2026-03-03 11:38 UTC full Moon (USNO).
-const FULL_MOON_S: f64 = 825_809_880.;
-const SOLAR_DAY_S: f64 = 29.53 * 86_400.;
-
-fn sun_direction(seconds: f64) -> DVec3 {
-    let lon = -std::f64::consts::TAU * ((seconds - FULL_MOON_S) / SOLAR_DAY_S).fract();
-    DVec3::new(lon.sin(), 0., lon.cos())
-}
 
 const WIDTH: usize = 2880;
 const HEIGHT: usize = WIDTH / 2;
@@ -185,7 +175,7 @@ impl Material for Regolith {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::celestial::SimulationClock;
+    use crate::simulation::SimulationClock;
 
     #[test]
     fn copernicus_preserves_posts_and_blends_at_edges_and_between_levels() {
@@ -233,16 +223,15 @@ mod tests {
     }
 
     #[test]
-    fn mean_solar_day_uses_the_lunar_frame() {
+    fn lunar_sun_moves_west_from_full_moon() {
         let epoch = SimulationClock::at("2026-03-03T11:38:00Z", true).unwrap();
-        assert_eq!(epoch.seconds(), FULL_MOON_S);
-        for (quarter, expected) in [DVec3::Z, -DVec3::X, -DVec3::Z, DVec3::X, DVec3::Z]
-            .into_iter()
-            .enumerate()
-        {
-            let seconds = epoch.seconds() + quarter as f64 * SOLAR_DAY_S / 4.;
-            // 1e-12 covers f64 epoch subtraction and trig, not ephemeris accuracy.
-            assert!((BODY.sun)(seconds).distance(expected) < 1e-12);
+        let mut system = *epoch.current();
+        for expected in [DVec3::Z, -DVec3::X, -DVec3::Z, DVec3::X, DVec3::Z] {
+            // Allow 10° for libration, axis tilt and nonuniform solar motion
+            // relative to four equal quarters of a mean synodic month.
+            let sun = BODY.frame.sun_direction(&system);
+            assert!(sun.angle_between(expected) < 10_f64.to_radians());
+            system.advance(29.53 * 86_400. / 4.);
         }
     }
 

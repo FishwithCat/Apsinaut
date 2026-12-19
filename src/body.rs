@@ -39,12 +39,18 @@ pub struct Body {
     pub start_utc: &'static str,
     pub globe_shots: &'static [crate::capture::GlobeShot],
     pub atmosphere: bool,
-    /// Unit direction in body-fixed axes at seconds since J2000 noon UTC.
-    pub sun: fn(f64) -> DVec3,
+    pub frame: apsinaut_physics::SurfaceFrame,
     pub install: fn(&mut App),
 }
 
 impl Body {
+    pub fn companion(&self) -> Body {
+        match self.frame {
+            apsinaut_physics::SurfaceFrame::Earth => crate::moon::BODY,
+            apsinaut_physics::SurfaceFrame::Moon => crate::earth::BODY,
+        }
+    }
+
     /// Body-centered, body-fixed meters. Longitudes and latitudes in radians,
     /// east and north positive. +Y north, +Z at (0,0), +X at (90° E,0).
     pub fn position_m(&self, lon: f64, lat: f64, height_m: f64) -> DVec3 {

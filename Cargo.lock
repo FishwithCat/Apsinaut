@@ -206,12 +206,21 @@ dependencies = [
 name = "apsinaut"
 version = "0.1.0"
 dependencies = [
+ "apsinaut-physics",
  "bevy",
  "chrono",
  "flate2",
  "image",
  "reqwest",
  "tiff",
+]
+
+[[package]]
+name = "apsinaut-physics"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "sofars",
 ]
 
 [[package]]
@@ -3934,6 +3943,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "sofars"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d22c969bc4a6b2f5049b8dec2ead6e608b7edd62f0d8e709a1846680a294ae7a"
 
 [[package]]
 name = "spin"
