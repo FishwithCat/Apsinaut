@@ -2,7 +2,7 @@
 //! seconds against the J2000 epoch. Only accepted frames enter the history.
 use apsinaut_physics::{
     BodyId, SolarSystem, SurfaceFrame,
-    meteor_entry::{Atmosphere, Entry, Event, Frame, ThermalModel},
+    meteor_entry::{Atmosphere, Entry, Event, Frame, LightModel, LightSample, ThermalModel},
 };
 use bevy::math::DVec3;
 
@@ -17,22 +17,29 @@ pub struct DisplayPoint {
     pub mass_kg: f64,
     pub radius_m: f64,
     pub flux_w_m2: f64,
+    pub light: LightSample,
     pub event: Option<Event>,
 }
 
 struct Record {
     frame: Frame,
     position_m: DVec3,
+    light: LightSample,
 }
 
-impl From<Frame> for Record {
-    fn from(frame: Frame) -> Self {
+impl Record {
+    fn append(records: &mut Vec<Self>, frame: Frame) {
         let earth = frame.system.state(BodyId::Earth);
         let fixed = SurfaceFrame::Earth.rotation(frame.system.seconds());
-        Self {
+        // Rewinding truncates both the flight and its light integral.
+        let light = LightModel::BASELINE
+            .sample(&frame.sample, records.last().map(|r| &r.light))
+            .expect("valid, time-ordered entry frames");
+        records.push(Self {
             position_m: fixed * (frame.particle.position_m - earth.position_m),
             frame,
-        }
+            light,
+        });
     }
 }
 
@@ -53,16 +60,18 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(live: bool) -> Self {
         let flight = Entry::new(Atmosphere::Exponential, ThermalModel::Ablation);
-        let (records, live) = if live {
-            (
-                vec![flight.frame().into()],
-                Some(Live {
-                    checkpoints: vec![(0, flight.clone())],
-                    flight,
-                }),
-            )
+        let mut records = Vec::new();
+        let live = if live {
+            Record::append(&mut records, flight.frame());
+            Some(Live {
+                checkpoints: vec![(0, flight.clone())],
+                flight,
+            })
         } else {
-            (flight.frames().map(Record::from).collect(), None)
+            for frame in flight.frames() {
+                Record::append(&mut records, frame);
+            }
+            None
         };
         Self {
             records,
@@ -75,6 +84,11 @@ impl Timeline {
 
     pub fn is_live(&self) -> bool {
         self.live.is_some()
+    }
+
+    /// Accepted sample times, including the fractional terminal step.
+    pub fn sample_times(&self) -> impl DoubleEndedIterator<Item = f64> + '_ {
+        self.records.iter().map(|r| r.frame.sample.elapsed_s)
     }
 
     pub fn capture_times(&self) -> [f64; 3] {
@@ -132,7 +146,7 @@ impl Timeline {
                     live.checkpoints
                         .push((self.records.len(), live.flight.clone()));
                 }
-                self.records.push(frame.into());
+                Record::append(&mut self.records, frame);
             }
         }
         self.current_s = seconds.min(self.last_s());
@@ -162,6 +176,8 @@ impl Timeline {
         let (a, b, f) = self.bracket(seconds);
         let (s, t) = (a.frame.sample, b.frame.sample);
         let mix = |x: f64, y: f64| x + f * (y - x);
+        let (left, right) = (a.light, b.light);
+        let optical_proxy_w = mix(left.optical_proxy_w, right.optical_proxy_w);
         DisplayPoint {
             position_m: a.position_m + (b.position_m - a.position_m) * f,
             elapsed_s: seconds,
@@ -171,6 +187,18 @@ impl Timeline {
             mass_kg: mix(s.mass_kg, t.mass_kg),
             radius_m: mix(s.radius_m, t.radius_m),
             flux_w_m2: mix(s.heat_flux_w_m2, t.heat_flux_w_m2),
+            light: LightSample {
+                elapsed_s: seconds,
+                drag_power_w: mix(left.drag_power_w, right.drag_power_w),
+                ejecta_power_w: mix(left.ejecta_power_w, right.ejecta_power_w),
+                loss_proxy_w: mix(left.loss_proxy_w, right.loss_proxy_w),
+                efficiency: mix(left.efficiency, right.efficiency),
+                optical_proxy_w,
+                // Integrate the partial trapezoid without looking ahead to a future peak.
+                optical_energy_j: left.optical_energy_j
+                    + 0.5 * (left.optical_proxy_w + optical_proxy_w) * (seconds - s.elapsed_s),
+                peak: left.peak,
+            },
             event: s.event,
         }
     }
@@ -188,6 +216,7 @@ mod tests {
         let replay = Timeline::new(false);
         let mut max_error = 0_f64;
         let mut count = 0;
+        let mut light = None;
         for (i, s) in trajectory(Atmosphere::Exponential).enumerate() {
             count += 1;
             let p = replay.point(s.elapsed_s);
@@ -200,6 +229,8 @@ mod tests {
             assert_eq!(p.event, s.event);
             assert_eq!(p.radius_m, s.radius_m);
             assert_eq!(p.flux_w_m2, s.heat_flux_w_m2);
+            light = Some(LightModel::BASELINE.sample(&s, light.as_ref()).unwrap());
+            assert_eq!(Some(p.light), light);
             max_error =
                 max_error.max((p.position_m.length() - crate::earth::RADIUS_M - s.height_m).abs());
         }
@@ -224,13 +255,36 @@ mod tests {
     }
 
     #[test]
+    fn fractional_seek_integrates_only_the_visible_part_of_the_interval() {
+        let mut live = Timeline::new(true);
+        live.seek(9.);
+        let peak = live.point(9.).light.peak;
+        let left = live.point(peak.elapsed_s - STEP_S).light;
+        let mid = peak.elapsed_s - STEP_S / 2.;
+        live.seek(mid);
+        let p = live.point(mid).light;
+        // The next accepted frame brackets the playhead but its peak
+        // must not survive a rewind. All times here are exact binary fractions.
+        assert_eq!(p.peak, left.peak);
+        assert_eq!(p.peak.elapsed_s, left.elapsed_s);
+        let expected_power = (left.optical_proxy_w + peak.optical_proxy_w) / 2.;
+        let expected_energy =
+            left.optical_energy_j + (left.optical_proxy_w + expected_power) * STEP_S / 4.;
+        // Allow 1e-12 relative rounding for equivalent forms of the midpoint.
+        assert!((p.optical_proxy_w / expected_power - 1.).abs() < 1e-12);
+        assert!((p.optical_energy_j / expected_energy - 1.).abs() < 1e-12);
+        live.seek(peak.elapsed_s);
+        assert_eq!(live.point(peak.elapsed_s).light.peak, peak);
+    }
+
+    #[test]
     fn fixed_clock_live_rates_pause_and_rewind_reproduce_recording() {
         let reference = Timeline::new(false);
         let mut app = App::new();
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
         app.insert_resource(fixed).add_plugins(DynamicsPlugin);
-        for (rate, ticks) in [(0, 600), (1, 60), (2, 10), (3, 1)] {
+        for (rate, ticks) in [(0, 600), (1, 60), (2, 10), (3, 1), (4, 1)] {
             let mut clock = SimulationClock::at(crate::earth::BODY.start_utc, false).unwrap();
             clock.start_entry(true);
             clock.change_rate(rate);
@@ -239,6 +293,11 @@ mod tests {
                 app.world_mut().run_schedule(FixedUpdate);
             }
             let mut clock = app.world_mut().resource_mut::<SimulationClock>();
+            if rate == 4 {
+                // At 3600× the target falls one sixth of the way through
+                // the first tick. Seek from that displayed instant.
+                clock.retime(1. / 6., 0., false);
+            }
             let check = |clock: &SimulationClock, seconds: f64| {
                 let live = clock.entry().unwrap();
                 assert_eq!(live.time(1.), seconds);
@@ -280,6 +339,9 @@ mod tests {
             assert_eq!(timeline.time(0.), timeline.last_s());
         }
         assert_eq!(replay.system(0.), live.system(0.));
+        for seconds in [5., 6.65625, 9., 9.375] {
+            assert_eq!(replay.point(seconds), live.point(seconds));
+        }
         assert_eq!(replay.point(replay.last_s()), live.point(live.last_s()));
     }
 }

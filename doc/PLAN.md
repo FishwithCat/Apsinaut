@@ -1,8 +1,11 @@
 # Meteoroid entry experiment
 
-**Status** — Phases 1–3 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
+**Status** — Phases 1–5 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
 compares vacuum, drag, fixed-mass heating and ablation. Bevy can replay or
 integrate the ablation run. Fragmentation is a separate headless experiment.
+
+See [Meteor light, wake and cooling](METEOR_REALISM_PLAN.md) for the Phase 4
+light curves, Phase 5 HDR captures and remaining work on the shock, wake and cooling.
 
 ## Reproducible starting case
 
@@ -293,9 +296,10 @@ first accepted state beyond the playhead for interpolation.
 Use **P** to pause or resume, **−** and **=** to change speed, **[** and
 **]** to seek by one second and **R** to rewind. `--paused` also works at
 startup. Studio light makes the equatorial night scene visible. **L**
-toggles natural lighting. The [shader](../assets/shaders/meteor.wesl) uses
-temperature for incandescence, and the square root of heat flux relative
-to 1 GW/m² for a bounded glow and wake. The wake follows a chord back
+toggles natural lighting. The original Phase 3 shader used the square root
+of heat flux relative to 1 GW/m² for a bounded glow and wake.
+[Phase 5](METEOR_REALISM_PLAN.md#phase-5-light-sources) uses the optical
+proxy and a separate graybody surface. The wake follows a chord back
 up to 80 ms, capped at 16 m for the close view. Brightness and width are
 illustrative. These effects never enter the forces or energy balance.
 

@@ -208,6 +208,8 @@ cargo run -p apsinaut-physics --example meteor_entry -- --vacuum --no-thermal > 
 cargo run -p apsinaut-physics --example meteor_entry -- --no-thermal > drag.csv
 cargo run -p apsinaut-physics --example meteor_entry -- --heating-only > heating.csv
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --light-curve > light.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --light-curve=speed > speed.csv
 ```
 
 `--no-thermal` reproduces Phase 1. `--heating-only` holds mass fixed while
@@ -221,6 +223,15 @@ temperature and the outcome go to stderr. A sphere crossing marks zero
 height above the reference radius, independent of terrain. See the
 [model limits and numerical checks](doc/PLAN.md#phase-2--heating-and-ablation)
 before interpreting these synthetic results.
+
+`--light-curve` appends drag and ejecta power, their sum, efficiency,
+optical power, cumulative optical energy and the running peak time and
+height. It uses the same synthetic 1% efficiency as playback.
+`--light-curve=speed` reduces efficiency as airspeed falls. Both
+[relative light curves](doc/METEOR_REALISM_PLAN.md#phase-4--derive-a-light-curve-from-telemetry)
+leave the trajectory unchanged. Playback uses the constant curve for gas
+and wake light. The rock reflects light and emits from its uniform
+temperature using three visible graybody bands.
 
 Replay the default trajectory in Bevy or integrate the same case live.
 
@@ -238,8 +249,15 @@ to start at the first sample. Press **L** to switch from studio light to the
 nighttime Sun geometry. The scenario fixes Earth and UTC. Run `--land`
 separately for the usual landing camera.
 
-The capture writes three PNGs and matching camera and telemetry CSV files
-under `target/meteor`. The cyan arc marks the reference-sphere crossing.
+The meteor camera uses fixed exposure and Reinhard tone mapping. Add
+`--bloom` to either interactive mode for optional bloom. Captures always
+disable it. Under `target/meteor`, compare `5s-gas.png`, `optical-gas.png`
+and `9s-gas.png` at the same exposure. The [capture guide](doc/METEOR_REALISM_PLAN.md#fixed-exposure-captures)
+covers the rock, wake and combined views, natural lighting, extra camera
+angles, pose and light CSVs, and linear GPU measurements.
+
+`peak` still marks maximum dynamic pressure. `optical` marks maximum gas
+power. The cyan arc in `last` marks the reference-sphere crossing.
 It makes no claim about surface contact. The optional [breakup experiment](physics/examples/fragmentation.rs)
 runs separately with a positive strength in pascals.
 

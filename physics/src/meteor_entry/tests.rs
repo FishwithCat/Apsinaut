@@ -396,3 +396,161 @@ fn breakup_requires_valid_strength_and_sufficient_pressure() {
     }
     assert!(fragmentation(11e6).unwrap().is_none());
 }
+
+// Allow 1e-12 relative roundoff in nonzero algebraic fixtures. Zero terms
+// must vanish exactly, even when the other power term is nonzero.
+fn check_relative(actual: f64, expected: f64) {
+    assert!(
+        (actual / expected - 1.).abs() < 1e-12,
+        "{actual} vs {expected}"
+    );
+}
+
+#[test]
+fn light_uses_air_relative_drag_and_ejecta_power() {
+    let mut s = Flight::initial(ThermalModel::Ablation).sample(Atmosphere::Exponential, None);
+    s.mass_kg = 5.;
+    s.drag_acceleration_m_s2 = 3.;
+    s.airspeed_m_s = 10.;
+    let normalized = LightModel::Constant(1.);
+    let drag = normalized.sample(&s, None).unwrap();
+    check_relative(drag.drag_power_w, 150.);
+    assert_eq!(drag.ejecta_power_w, 0.);
+    check_relative(drag.optical_proxy_w, 150.);
+    s.mass_loss_rate_kg_s = 2.;
+    let both = LightModel::BASELINE.sample(&s, None).unwrap();
+    check_relative(both.ejecta_power_w, 100.);
+    check_relative(both.loss_proxy_w, 250.);
+    check_relative(both.optical_proxy_w, 2.5);
+    let dark = LightModel::Constant(0.).sample(&s, None).unwrap();
+    assert_eq!(dark.optical_proxy_w, 0.);
+    s.airspeed_m_s = 0.;
+    assert_eq!(normalized.sample(&s, None).unwrap().loss_proxy_w, 0.);
+    let speed = |airspeed_m_s| {
+        let sample = Sample { airspeed_m_s, ..s };
+        LightModel::SpeedDependent
+            .sample(&sample, None)
+            .unwrap()
+            .efficiency
+    };
+    assert_eq!(speed(0.), 0.);
+    check_relative(speed(1.), 0.01 / 100_000_001.);
+    check_relative(speed(10_000.), 0.005);
+    assert!(speed(20_000.) > speed(10_000.) && speed(20_000.) < 0.01);
+}
+
+#[test]
+fn light_rejects_invalid_efficiency_telemetry_and_time_order() {
+    let s = Flight::initial(ThermalModel::Ablation).sample(Atmosphere::Exponential, None);
+    let model = LightModel::BASELINE;
+    for bad in [-0.01, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(LightModel::Constant(bad).sample(&s, None).is_err());
+    }
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for invalid in [
+            Sample {
+                elapsed_s: bad,
+                ..s
+            },
+            Sample { height_m: bad, ..s },
+            Sample { mass_kg: bad, ..s },
+            Sample {
+                airspeed_m_s: bad,
+                ..s
+            },
+            Sample {
+                drag_acceleration_m_s2: bad,
+                ..s
+            },
+            Sample {
+                mass_loss_rate_kg_s: bad,
+                ..s
+            },
+        ] {
+            assert!(model.sample(&invalid, None).is_err());
+        }
+    }
+    let mut first = model.sample(&s, None).unwrap();
+    assert!(model.sample(&s, Some(&first)).is_err());
+    first.peak.height_m = f64::NAN;
+    let next = Sample {
+        elapsed_s: STEP_S,
+        ..s
+    };
+    assert!(model.sample(&next, Some(&first)).is_err());
+}
+
+#[test]
+fn light_integrates_the_shortened_last_interval_and_retains_the_peak() {
+    let mut s = Flight::initial(ThermalModel::Disabled).sample(Atmosphere::Exponential, None);
+    s.mass_kg = 10.;
+    s.drag_acceleration_m_s2 = 2.;
+    s.airspeed_m_s = 5.;
+    let model = LightModel::BASELINE;
+    let first = model.sample(&s, None).unwrap();
+    assert_eq!(first.optical_energy_j, 0.);
+    s.elapsed_s = STEP_S;
+    s.height_m = 0.01;
+    s.airspeed_m_s = 15.;
+    let peak = model.sample(&s, Some(&first)).unwrap();
+    s.elapsed_s += STEP_S / 4.;
+    s.height_m = 0.;
+    s.airspeed_m_s = 0.;
+    s.event = Some(Event::SphereCrossing);
+    let last = model.sample(&s, Some(&peak)).unwrap();
+    // Linear segments of 1 to 3 W, then 3 to 0 W in a quarter step.
+    check_relative(last.optical_energy_j, 2. * STEP_S + 1.5 * STEP_S / 4.);
+    assert_eq!(last.peak, peak.peak);
+    assert_eq!(last.peak.elapsed_s, STEP_S);
+    assert_eq!(last.peak.height_m, 0.01);
+}
+
+#[test]
+fn light_curve_convergence() {
+    let coarse = run_to_sphere(Atmosphere::Exponential, ThermalModel::Ablation, STEP_S);
+    let fine = run_to_sphere(Atmosphere::Exponential, ThermalModel::Ablation, STEP_S / 2.);
+    for model in [LightModel::BASELINE, LightModel::SpeedDependent] {
+        let curve = |run: &[Sample]| -> Vec<_> {
+            run.iter()
+                .scan(None, |prev, s| {
+                    *prev = Some(model.sample(s, prev.as_ref()).unwrap());
+                    *prev
+                })
+                .collect()
+        };
+        let (a, b) = (curve(&coarse), curve(&fine));
+        let (last, refined) = (a.last().unwrap(), b.last().unwrap());
+        let peak_delta = last.peak.optical_proxy_w / refined.peak.optical_proxy_w - 1.;
+        let energy_delta = last.optical_energy_j / refined.optical_energy_j - 1.;
+        let mut max_power_delta = 0_f64;
+        let mut max_energy_delta_j = 0_f64;
+        // Compare every common dyadic time. Each integral also includes
+        // its own crossing interval in the end-to-end comparison above.
+        for (p, q) in a[..a.len() - 1].iter().zip(b.iter().step_by(2)) {
+            assert_eq!(p.elapsed_s, q.elapsed_s);
+            max_power_delta =
+                max_power_delta.max((p.optical_proxy_w / q.optical_proxy_w - 1.).abs());
+            max_energy_delta_j =
+                max_energy_delta_j.max((p.optical_energy_j - q.optical_energy_j).abs());
+        }
+        eprintln!(
+            "{model:?} peaks {:?}, {:?}, energies {} and {} J, relative changes {peak_delta:e}, {energy_delta:e}, max common relative power difference {max_power_delta:e}, max common energy difference {max_energy_delta_j:e} J",
+            last.peak, refined.peak, last.optical_energy_j, refined.optical_energy_j
+        );
+        // Phase 4 flags changes over 1%. Scale cumulative deviations by
+        // full energy so tiny initial integrals do not dominate the test.
+        assert!(max_power_delta < 0.01);
+        assert!(max_energy_delta_j < 0.01 * refined.optical_energy_j);
+        assert!(peak_delta.abs() < 0.01 && energy_delta.abs() < 0.01);
+        assert!((last.peak.elapsed_s - refined.peak.elapsed_s).abs() <= STEP_S);
+        if matches!(model, LightModel::Constant(_)) {
+            // One coarse step and 0.1% for the sampled baseline. At 9 s
+            // use half the last reported digit of the rounded 2.71 GW.
+            assert!((last.peak.elapsed_s - 6.65625).abs() <= STEP_S);
+            assert!((last.peak.optical_proxy_w / 0.01 / 215.95e9 - 1.).abs() < 1e-3);
+            let nine = a[(9. / STEP_S) as usize];
+            assert!((nine.loss_proxy_w - 2.71e9).abs() < 0.005e9);
+            check_relative(nine.optical_proxy_w, 0.01 * nine.loss_proxy_w);
+        }
+    }
+}

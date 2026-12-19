@@ -169,7 +169,9 @@ fn main() -> AppExit {
         }
     }
     if meteor {
-        app.add_plugins(meteor::MeteorPlugin);
+        app.add_plugins(meteor::MeteorPlugin {
+            bloom: capture.is_none() && args.iter().any(|v| v == "--bloom"),
+        });
     }
     if let Some(mode) = capture {
         app.add_plugins(mode);

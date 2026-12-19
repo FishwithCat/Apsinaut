@@ -12,7 +12,7 @@ default-members = [".", "physics"]
 apsinaut-physics = { path = "physics" }
 bevy = { version = "0.20.1", default-features = false, features = [
     "std", "async_executor", "multi_threaded", "bevy_log", "bevy_winit", "x11",
-    "bevy_pbr", "bevy_core_pipeline", "bevy_render", "bevy_asset", "bevy_window",
+    "bevy_pbr", "bevy_post_process", "bevy_core_pipeline", "bevy_render", "bevy_asset", "bevy_window",
     "bevy_mesh", "bevy_shader", "bevy_camera", "bevy_color", "bevy_image", "png",
 ] }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }

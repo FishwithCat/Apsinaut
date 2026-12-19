@@ -1,3 +1,4 @@
+mod meteor;
 use std::{fs::File, io::Write};
 
 use crate::{
@@ -55,28 +56,31 @@ impl Capture {
                 Self::System(_) | Self::Globe(_) | Self::Landing(_) | Self::LandingVideo(_)
             )
     }
+}
 
-    fn frames(self) -> usize {
-        match self {
-            Self::System(_) => crate::body::BODIES.len(),
-            Self::Meteor => METEOR.len(),
-            Self::Daylight => TIMES.len() * VIEWS.len(),
-            Self::Landing(_) => LANDING.len(),
-            Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
-            Self::Ascent => SHOTS.len(),
-            Self::Globe(shots) => shots.len(),
-            Self::AscentVideo => 18 * FPS,
-            Self::ShoreVideo => 8 * FPS,
-            Self::GlobeVideo => 12 * FPS,
-            Self::SurfaceVideo => 20 * FPS,
+impl Sequence {
+    fn shot_count(&self) -> usize {
+        match self.mode {
+            Capture::System(_) => crate::body::BODIES.len(),
+            Capture::Meteor => self.meteor.len(),
+            Capture::Daylight => TIMES.len() * VIEWS.len(),
+            Capture::Landing(_) => LANDING.len(),
+            Capture::LandingVideo(_) => (DURATION * FPS as f64) as usize,
+            Capture::Ascent => SHOTS.len(),
+            Capture::Globe(shots) => shots.len(),
+            Capture::AscentVideo => 18 * FPS,
+            Capture::ShoreVideo => 8 * FPS,
+            Capture::GlobeVideo => 12 * FPS,
+            Capture::SurfaceVideo => 20 * FPS,
         }
     }
 
-    fn set_frame(self, index: usize, orbit: &mut Orbit) {
-        match self {
-            Self::System(body) => *orbit = Orbit::home(&body),
-            Self::Meteor => {} // The meteor plugin tracks the recorded position.
-            Self::Daylight => {
+    fn set_frame(&self, orbit: &mut Orbit) {
+        let index = self.index;
+        match self.mode {
+            Capture::System(body) => *orbit = Orbit::home(&body),
+            Capture::Meteor => {} // The meteor plugin tracks the recorded position.
+            Capture::Daylight => {
                 let view = index / TIMES.len();
                 match view {
                     0 => *orbit = Orbit::from_degrees(23., 19., 14_800_000.),
@@ -89,21 +93,21 @@ impl Capture {
                     _ => *orbit = ascent(0.),
                 }
             }
-            Self::Landing(target) => *orbit = target.view(LANDING[index].1),
-            Self::LandingVideo(target) => {
-                *orbit = target.at(DURATION * index as f64 / (self.frames() - 1) as f64)
+            Capture::Landing(target) => *orbit = target.view(LANDING[index].1),
+            Capture::LandingVideo(target) => {
+                *orbit = target.at(DURATION * index as f64 / (self.shot_count() - 1) as f64)
             }
-            Self::Ascent => *orbit = ascent(SHOTS[index].1),
-            Self::ShoreVideo => *orbit = ascent(0.),
-            Self::AscentVideo => *orbit = ascent(index as f64 / FPS as f64),
-            Self::Globe(shots) => {
+            Capture::Ascent => *orbit = ascent(SHOTS[index].1),
+            Capture::ShoreVideo => *orbit = ascent(0.),
+            Capture::AscentVideo => *orbit = ascent(index as f64 / FPS as f64),
+            Capture::Globe(shots) => {
                 let (_, lon, lat, h) = shots[index];
                 *orbit = Orbit::from_degrees(lon, lat, h);
             }
-            Self::GlobeVideo | Self::SurfaceVideo => {
-                let t = index as f64 / (self.frames() - 1) as f64;
+            Capture::GlobeVideo | Capture::SurfaceVideo => {
+                let t = index as f64 / (self.shot_count() - 1) as f64;
                 let u = t * t * (3. - 2. * t);
-                *orbit = if matches!(self, Self::SurfaceVideo) {
+                *orbit = if matches!(self.mode, Capture::SurfaceVideo) {
                     Orbit::from_degrees(110.95113, 19.60392, 8. * 3_500_000_f64.powf(u))
                 } else {
                     Orbit::from_degrees(110.95 - 21. * u, 19.6 + 5. * u, 400_000. * 70_f64.powf(u))
@@ -118,6 +122,7 @@ impl Plugin for Capture {
         app.insert_resource(*self)
             .insert_resource(Sequence {
                 mode: *self,
+                meteor: Vec::new(),
                 index: 0,
                 frames: 0,
                 state: ShotState::Settling,
@@ -128,7 +133,7 @@ impl Plugin for Capture {
             .add_systems(PreUpdate, advance)
             .add_systems(Update, capture.after(RenderSurface));
         if matches!(self, Self::Meteor) {
-            app.add_systems(PreUpdate, set_meteor.after(advance));
+            app.add_systems(PreUpdate, meteor::set_frame.after(advance));
         } else {
             app.add_systems(Last, render_time);
         }
@@ -165,16 +170,6 @@ fn frame_body(
     if let Projection::Perspective(lens) = &mut **camera {
         let diameter = 2. * (target.radius_m / line.length()).asin() as f32;
         lens.fov = target.capture_fov.min(4. * diameter);
-    }
-}
-
-const METEOR: [&str; 3] = ["entry", "peak", "last"];
-
-fn set_meteor(sequence: Res<Sequence>, mut clock: ResMut<SimulationClock>) {
-    if sequence.is_changed() && sequence.frames == 0 {
-        let entry = clock.entry().unwrap();
-        let offset = entry.capture_times()[sequence.index] - entry.time(1.);
-        clock.retime(1., offset, false);
     }
 }
 
@@ -240,6 +235,7 @@ enum ShotState {
 #[derive(Resource)]
 struct Sequence {
     mode: Capture,
+    meteor: Vec<meteor::Shot>,
     index: usize,
     frames: u32,
     state: ShotState,
@@ -248,6 +244,7 @@ struct Sequence {
 }
 
 fn prepare(
+    clock: Res<SimulationClock>,
     body: Res<Body>,
     mut target: Single<&mut RenderTarget, With<Camera3d>>,
     mut images: ResMut<Assets<Image>>,
@@ -275,7 +272,10 @@ fn prepare(
     std::fs::create_dir_all(&sequence.directory).unwrap();
     sequence.video =
         video.map(|name| File::create(sequence.directory.join(format!("{name}.rgba"))).unwrap());
-    sequence.mode.set_frame(0, &mut orbit);
+    if matches!(sequence.mode, Capture::Meteor) {
+        sequence.meteor = meteor::shots(clock.entry().unwrap(), &sequence.directory);
+    }
+    sequence.set_frame(&mut orbit);
     let mut image = Image::new_target_texture(1280, 800, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     **target = RenderTarget::Image(images.add(image).into());
@@ -325,6 +325,8 @@ fn saved(
         let pixels = shot.image.data.as_ref().unwrap();
         assert_eq!(pixels.len(), 1280 * 800 * 4);
         file.write_all(pixels).unwrap();
+    } else if matches!(sequence.mode, Capture::Meteor) && sequence.meteor[index].linear {
+        sequence.meteor[index].measure(&sequence.directory, &shot.image);
     } else {
         let name = match sequence.mode {
             Capture::System(body) => match index {
@@ -340,35 +342,16 @@ fn saved(
                 ),
             },
             Capture::Meteor => {
-                let name = METEOR[index];
-                let (camera, Projection::Perspective(lens)) = *camera else {
-                    unreachable!()
-                };
-                let entry = clock.entry().unwrap();
-                let point = entry.point(entry.time(1.));
-                let eye = orbit.observer_m(&EARTH, &surface);
-                let [x, y, z, w] = camera.rotation.to_array();
-                let mut file =
-                    File::create(sequence.directory.join(format!("{name}.csv"))).unwrap();
-                writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m").unwrap();
-                writeln!(
-                    file,
-                    "{},{},{},{},{},{x},{y},{z},{w},{},{},{},{},{},{},{}",
-                    point.elapsed_s,
-                    clock.current().seconds(),
-                    eye.x,
-                    eye.y,
-                    eye.z,
-                    lens.fov,
-                    point.height_m,
-                    point.pressure_pa,
-                    point.mass_kg,
-                    point.temperature_k,
-                    surface.status,
-                    surface.ground_m
-                )
-                .unwrap();
-                format!("{name}.png")
+                let frame = &sequence.meteor[index];
+                frame.record(
+                    &sequence.directory,
+                    &shot.image,
+                    &clock,
+                    &orbit,
+                    &surface,
+                    *camera,
+                );
+                format!("{}.png", frame.name)
             }
             Capture::Daylight => format!(
                 "{}-{}.png",
@@ -391,7 +374,7 @@ fn saved(
         info!("Captured {}", path.display());
     }
     sequence.state = ShotState::Saved;
-    if index + 1 == sequence.mode.frames() {
+    if index + 1 == sequence.shot_count() {
         exit.write(AppExit::Success);
     }
 }
@@ -399,11 +382,11 @@ fn saved(
 // GPU callbacks can run mid-Update, between navigation and capture. Commit
 // each new pose and timestamp together before either system sees the index.
 fn advance(mut sequence: ResMut<Sequence>, mut orbit: ResMut<Orbit>) {
-    if sequence.state == ShotState::Saved && sequence.index + 1 < sequence.mode.frames() {
+    if sequence.state == ShotState::Saved && sequence.index + 1 < sequence.shot_count() {
         sequence.index += 1;
         sequence.frames = 0;
         sequence.state = ShotState::Settling;
-        sequence.mode.set_frame(sequence.index, &mut orbit);
+        sequence.set_frame(&mut orbit);
     }
 }
 

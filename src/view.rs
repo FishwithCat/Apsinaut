@@ -18,7 +18,7 @@ impl Plugin for ViewPlugin {
         let home = Orbit::home(app.world().resource::<Body>());
         app.add_plugins(MaterialPlugin::<Space>::default())
             .insert_resource(home)
-            .add_systems(Startup, setup)
+            .add_systems(Startup, (spawn_camera, spawn_space))
             .add_systems(Update, navigate);
     }
 }
@@ -138,16 +138,16 @@ impl Orbit {
     }
 }
 
-fn setup(
-    body: Res<Body>,
-    assets: Res<AssetServer>,
-    lighting: Res<crate::lighting::Lighting>,
+/// Fixed log2 gain before the per-channel Reinhard curve.
+pub const METEOR_EXPOSURE_EV: f32 = 0.;
+
+fn spawn_camera(
     mut commands: Commands,
+    body: Res<Body>,
     orbit: Res<Orbit>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Space>>,
+    meteor: Option<Res<crate::meteor::MeteorView>>,
 ) {
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         Tonemapping::None,
         DebandDither::Disabled,
@@ -158,6 +158,32 @@ fn setup(
         }),
         orbit.transform(&body),
     ));
+    if let Some(view) = meteor {
+        let mut grading = bevy::render::view::ColorGrading::default();
+        grading.global.exposure = METEOR_EXPOSURE_EV;
+        camera.insert((
+            bevy::camera::Hdr,
+            Tonemapping::Reinhard,
+            grading,
+            Camera {
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            bevy::camera::visibility::RenderLayers::layer(0),
+        ));
+        if view.bloom {
+            camera.insert(bevy::post_process::bloom::Bloom::NATURAL);
+        }
+    }
+}
+
+fn spawn_space(
+    assets: Res<AssetServer>,
+    lighting: Res<crate::lighting::Lighting>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Space>>,
+) {
     // Bilinear filtering crosses the 12h RA seam, but never wraps pole to pole.
     let stars = assets
         .load_builder()
@@ -251,6 +277,39 @@ pub fn navigate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_meteor_views_use_hdr_and_optional_bloom() {
+        use bevy::{camera::Hdr, post_process::bloom::Bloom, render::view::ColorGrading};
+        for mode in [None, Some(false), Some(true)] {
+            let mut app = App::new();
+            let body = crate::earth::BODY;
+            app.insert_resource(body)
+                .insert_resource(Orbit::home(&body))
+                .add_systems(Startup, spawn_camera);
+            if let Some(bloom) = mode {
+                app.insert_resource(crate::meteor::MeteorView { bloom, ..default() });
+            }
+            app.update();
+            let world = app.world_mut();
+            let camera = world
+                .query_filtered::<EntityRef, With<Camera3d>>()
+                .single(world)
+                .unwrap();
+            assert_eq!(camera.contains::<Hdr>(), mode.is_some());
+            assert_eq!(camera.contains::<Bloom>(), mode == Some(true));
+            let tone = camera.get::<Tonemapping>().unwrap();
+            if mode.is_some() {
+                assert_eq!(*tone, Tonemapping::Reinhard);
+                assert_eq!(
+                    camera.get::<ColorGrading>().unwrap().global.exposure,
+                    METEOR_EXPOSURE_EV
+                );
+            } else {
+                assert_eq!(*tone, Tonemapping::None);
+            }
+        }
+    }
 
     #[test]
     fn slope_following_keeps_manual_limits_and_prescribed_poses() {

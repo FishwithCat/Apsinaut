@@ -1,0 +1,369 @@
+# Meteor light, wake and cooling
+
+**Status** — Phases 4 and 5 are implemented. The [Phase 3 flight](PLAN.md)
+now drives separate graybody, gas and wake signals at fixed exposure.
+Phases 6–8 remain proposed. This is a physically motivated visualization
+without observational calibration.
+
+The tracking camera should show a cold, faceted body entering the atmosphere,
+a compact luminous region forming around its leading face, a wake that fades
+behind it and a decelerating remnant with diminishing surface emission.
+Keep the low-poly silhouette and restrained palette. Let exposure and
+occlusion determine when the rock is visible through the gas.
+
+**First deliverable** — Produce a headless light curve for the unchanged
+Phase 3 flight. Then compare old and new renders at fixed exposure. Change
+the thermal solver last so that the first visual comparisons use identical
+positions, radii and masses.
+
+## Baseline and evidence
+
+Use the [synthetic Earth case](PLAN.md#reproducible-starting-case) at
+2026-03-23 03:00 UTC, 0° E, 0° N, 120 km, 20 km/s eastward at 45° below
+horizontal. Keep the 1 m sphere, exponential atmosphere, ablation and
+1/128 s RK4 step. The first command reproduces the flight. The second now captures the
+Phase 5 rendering of that flight.
+
+```sh
+cargo run -p apsinaut-physics --example meteor_entry > entry.csv
+cargo run -- --offline --capture-meteor
+```
+
+The Phase 3 mapping clamped the square root of heat flux
+divided by 1 GW/m² to one. In the 4,865-row run, **553 consecutive samples**
+from 4.828125 through 9.140625 s shared the maximum gas intensity parameter.
+The original shader added a radial halo and a
+sinusoidally displaced ribbon. The uniform body still reads 1,948 K at the
+37.995126 s sphere crossing, when airspeed is just 140 m/s.
+
+| Quantity from the baseline | Sampled peak time (s) | Peak |
+| --- | ---: | ---: |
+| Kinetic power proxy defined below | 6.656250 | 215.95 GW |
+| Power absorbed by the rock | 6.796875 | 7.735 GW |
+| Local heat flux | 7.140625 | 15.137 GW/m² |
+| Dynamic pressure | 7.406250 | 10.776 MPa |
+
+These are numerical reference points for one synthetic flight. None
+establishes the time, color or intensity of peak observed light.
+
+## Phase 4 — Derive a light curve from telemetry
+
+- [x] Add a pure diagnostic to [apsinaut-physics](../physics/src/meteor_entry/light.rs).
+  Use co-rotating airspeed `v` (m/s), drag acceleration magnitude `a`
+  (m/s²), remaining mass `m` (kg) and positive mass loss rate `μ` (kg/s).
+  Compute in f64 at each accepted sample.
+
+  ```text
+  drag_power_w       = m × a × v
+  ejecta_power_w     = 0.5 × μ × v²
+  loss_proxy_w       = drag_power_w + ejecta_power_w
+  optical_proxy_w    = τ × loss_proxy_w
+  ```
+
+  The second term counts kinetic energy leaving the surviving body.
+  Ejecta may carry it downstream before radiating. Exclude gravitational
+  work and Earth's translation. Neither diagnostic removes energy again
+  from the integrator.
+- [x] Start with constant dimensionless efficiency `τ` for relative curves.
+  Use `τ = 1` only as a normalization test. Document the passband, source,
+  uncertainties and applicable speeds before selecting a physical efficiency.
+  Compare a velocity-dependent alternative and give it a continuous low-speed
+  falloff. [Fireball observations](https://academic.oup.com/mnras/article/508/4/5716/6400106)
+  illustrate the uncertainty in inferring efficiency from light curves.
+- [x] Add an opt-in CSV export preserving the existing example's default
+  columns. Report the terms above, efficiency, integrated optical energy
+  (J), peak time and height. Use actual sample intervals through the final
+  partial step. Carry the same data into [playback](../src/simulation/entry.rs).
+
+**Acceptance** — Zero airspeed gives zero kinetic power. With no mass
+loss, recover drag force times speed. Bound `τ` to [0, 1] and reject
+nonfinite inputs. Allow 1e−12 relative error for algebraic roundoff in
+nonzero fixtures. At constant efficiency the baseline peak should be within
+one step of 6.65625 s and 0.1% of 215.95 GW before scaling. At 9 s the
+proxy is about 2.71 GW. Preserve that decline before tone mapping.
+Compare 1/128 and 1/256 s at common times and report peak and integrated
+energy changes. Investigate differences above 1% before tuning exposure.
+
+### Reproducing the light curves
+
+```sh
+cargo run -p apsinaut-physics --example meteor_entry -- --light-curve > light.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --light-curve=speed > speed.csv
+cargo test -p apsinaut-physics light_curve_convergence -- --nocapture
+```
+
+The constant curve and playback use `τ = 0.01`. The speed comparison uses
+`τ(v) = 0.01 × v² / (v² + (10,000 m/s)²)`. The 1% scale makes the
+arithmetic easy to check. The half-efficiency speed lies near the middle
+of this flight's airspeed range and gives a smooth quadratic falloff at
+low speeds. Both choices are synthetic. No passband, observational fit,
+uncertainty bounds or physical range of validity have been established.
+
+Each export keeps the original 14 fields and appends the four power terms,
+efficiency, cumulative optical energy in joules and the time and height of
+the earliest optical maximum so far. The last row and stderr summarize the
+flight. The trapezoidal integral starts at zero and includes the final
+0.002938092 s interval. Playback interpolates power linearly, integrating
+only to the playhead. Rewinding restores the integral and sampled peak
+from the retained history.
+
+### Phase 4 measurements
+
+At 6.65625 s the drag and ejecta terms were 75.784 and 140.168 GW,
+giving **215.952 GW** before scaling. The sum fell to **2.707 GW** at
+9 s. The two optical proxies then measured 27.073 and 3.944 MW respectively
+for the constant and speed-dependent models.
+
+| Efficiency | Step (s) | Optical peak (s) | Height (m) | Peak (MW) | Final energy (MJ) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Constant | 1/128 | 6.656250 | 27,506.536 | 2,159.522694 | 3,354.634 |
+| Constant | 1/256 | 6.656250 | 27,506.535 | 2,159.522797 | 3,356.595 |
+| Speed-dependent | 1/128 | 6.609375 | 28,082.056 | 1,617.936278 | 2,368.568 |
+| Speed-dependent | 1/256 | 6.61328125 | 28,033.885 | 1,617.937600 | 2,370.097 |
+
+Relative to the finer run, the coarse peaks were lower by 0.00000477%
+and 0.00008175%, and the final energies by 0.05843% and 0.06450%.
+At common times the largest relative power differences were 1.28 × 10⁻⁷
+and 1.70 × 10⁻⁷. The largest cumulative differences were 1.969 and
+1.535 MJ. The abrupt onset of mass loss makes the integral sensitive to
+the first sample above the ablation threshold.
+
+The default CSV matched all 4,865 Phase 3 rows byte for byte. Live and
+recorded points agreed at all five clock rates, including after a rewind.
+The [Phase 3 studio captures](PLAN.md#fixed-camera-observations) at entry,
+peak **dynamic pressure** and crossing produced identical PNG and pose CSV
+files before and after the change. The separate landing camera at 1.035° E,
+0° N showed open ocean at 400 km and 10 km and a clear horizon at 1.8 m.
+
+## Phase 5 — Separate rock, gas and camera exposure
+
+- [x] Give the opaque rock separate reflected light and surface emission.
+  For the first comparison use the existing uniform temperature as a
+  provisional surface value. Integrate a graybody spectrum over documented
+  visible bands or tabulate an equivalent linear RGB approximation. Keep
+  net radiative cooling in the thermal solver.
+- [x] Represent excited atmospheric gas and ablated vapor separately from
+  the rock. [Meteor spectra](https://academic.oup.com/mnrasl/article/382/1/L67/1041508)
+  include line emission. Use a documented illustrative gas palette until
+  composition and spectral response are constrained. Avoid assigning gas
+  color from rock temperature.
+- [x] Define whether efficiency describes total visible light or gas alone.
+  For a total-light fit, subtract the surface contribution in the same
+  band before distributing the nonnegative remainder between head and wake.
+  Report cases where the surface alone exceeds the estimate. A hot rock
+  may continue to radiate after aerodynamic emission ends.
+- [x] Add a meteor-only HDR path in [the camera](../src/view.rs). Accumulate
+  linear light, apply fixed exposure and a documented tone curve, then
+  encode the screenshot. Make bloom optional. Record exposure and provide
+  separate rock, gas, wake and combined views with bloom disabled.
+
+**Acceptance** — On a dark background, doubling a test emitter's power
+should double its pre-tone-map signal within 1% at fixed pose and area,
+allowing for GPU precision. The 5 s, 6.65625 s and 9 s gas-only images
+must remain distinguishable at one exposure. Record linear intensities
+and clipped pixel counts. Confirm that disabling bloom preserves the
+bright leading region and that other scene cameras keep their settings.
+
+### Phase 5 light sources
+
+The [display model](../src/meteor/emission.rs) integrates hemispherical
+graybody exitance at 1 nm midpoints. With wavelength λ in meters, each
+band sums `2π ε h c² Δλ / (λ⁵ expm1(hc / (λ k T)))` in W/m². The three
+rectangular responses are 600–700 nm for red, 500–600 nm for green and
+400–500 nm for blue. The uniform temperature and emissivity of 0.9 come
+from the thermal model. At 2,000 K the bands give 4,618.46, 1,480.73 and
+248.50 W/m². Multiplying their sum by 4πr² gives `surface_w`. The thermal
+solver still handles net cooling over all wavelengths.
+
+The [opaque material](../assets/shaders/meteor.wesl) adds diffuse reflection
+to these bands divided by 5,000 W/m². Studio mode uses a fixed key and fill.
+Natural mode uses the Sun direction with an Earth-sphere shadow test.
+Emission persists in shadow. The band responses and display scale are
+illustrative and do not model a calibrated RGB sensor.
+
+**The 1% efficiency covers gas alone**, including ablated vapor. The head
+receives 75% of the optical proxy and the wake receives 25%. Each uses
+50 MW per unit of linear amplitude before spatial weighting. The linear
+RGB palette interpolates from atmospheric blue (0.48, 0.74, 1.0) to
+amber vapor (1.0, 0.46, 0.14) using ejecta power divided by summed kinetic
+loss. These colors and the split are synthetic. Neither the surface nor
+the gas has been fitted to a measured spectrum. The two display scales
+are independent, so pixel sums cannot be interpreted as watts.
+
+The surface first exceeds the gas estimate at 33.0390625 s. At crossing
+the respective powers are 3,368 and 3,048 W. Both remain in the exported
+curve. There is no total-light budget from which to deduct the surface.
+
+### Fixed-exposure captures
+
+Run `cargo run -- --offline --capture-meteor`. The [capture sequence](../src/capture/meteor.rs)
+writes 48 PNG and pose CSV pairs plus `light.csv` and four linear GPU
+readbacks to `target/meteor` for this flight. Ordinary cameras retain
+their previous settings. Meteor cameras accumulate opaque and additive
+light in linear RGBA16F. Bevy applies a fixed 0 EV adjustment (gain 1),
+per-channel Reinhard `x / (1 + x)`, then sRGB encoding. Dithering and
+bloom are off. Add `--bloom` to `--meteor` or `--meteor-live` to enable
+Bevy's natural bloom preset interactively.
+
+- The side views use the [Phase 3 pose](PLAN.md#fixed-camera-observations).
+  The labels are `entry`, `5s`, `optical`, `peak`, `9s`, `12s`, `20s`,
+  `late` and `last`. The two peaks use the sampled optical and dynamic
+  pressure maxima respectively. The last intact view is at 37.9921875 s,
+  with the center 0.399 m above the reference sphere.
+- The plain name is the combined studio view. The `-natural` suffix selects
+  simulated sunlight. Before crossing, `-rock`, `-gas` and `-wake` isolate
+  each source on black. The rock still writes depth in the two gas passes.
+  Pose CSV powers describe the sources before isolation. A clipped pixel
+  has at least one encoded RGB channel equal to 255.
+- At the optical peak, `-oblique` rotates the eye 45° around local up,
+  `-axial` looks from 2° off the upstream chord direction at the same
+  nominal range and `-wide` multiplies the side offset by ten. These views
+  also have natural variants. All use 1280 × 800 and a 42° vertical FOV.
+- The `-linear.csv` probes repeat the isolated gas poses on a floating-point
+  target with tone mapping bypassed. They measure the maximum RGB channel
+  and the sum of RGB across the image after depth testing and MSAA resolve.
+
+| Gas-only time (s) | Linear maximum | Linear RGB sum | Peak sRGB code | Clipped pixels |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 1.558594 | 5,736.65 | 205 | 0 |
+| 6.65625 | 26.468750 | 76,674.89 | 251 | 0 |
+| 9 | 0.372070 | 357.14 | 142 | 0 |
+
+At the same optical-peak pose and area, doubling power gave a maximum of
+52.9375 and a sum of 153,349.78. Both ratios were within 0.00001% of two.
+The [GPU check](../tests/meteor.rs) also compares the encoded peaks with
+the tone curve, allowing two 8-bit codes for GPU rounding.
+
+At peak dynamic pressure the old studio render had 11,307 clipped pixels
+and the new render had zero at unit gain. The body remained visible
+inside the bright leading region with bloom off. The side and oblique
+views showed a fading wake, and the wide view exposed its short extent.
+The nearly axial view compressed the planar gas layer to a narrow streak.
+The 80 ms chord capped at 16 m still approximates flow direction. A
+three-dimensional shock and wake history remain work for Phases 6 and 7.
+
+Formatting, strict workspace Clippy, physics and workspace tests and the
+separate meteor GPU test passed. Both telemetry exports matched their
+pre-change versions byte for byte across all 4,865 samples. The original
+16 pose and telemetry fields also matched at entry, pressure peak and
+crossing. Live and replay checks covered all five rates and rewinding.
+At crossing the sea hid the lower cyan arc. The separate
+landing check at 1.035° E, 0° N showed open water from 400 km and 10 km
+and a clear horizon at 1.8 m. No meteor layer appeared in those views.
+
+## Phase 6 — Build a three-dimensional bow shock layer
+
+- [ ] Export the full air-relative velocity vector from the existing flow
+  calculation. Rotate it into Earth-fixed axes at each sample's timestamp.
+  Orient the nose along the body's motion through air and the wake opposite
+  it. Handle zero speed without normalizing a zero vector.
+- [ ] Replace the circular glow with a faceted detached cap and swept-back
+  flanks. Put emission in the gas between the body and shock. Scale the
+  gap and thickness with radius and flow conditions. Treat their ratios
+  as visual parameters until constrained by a suitable flow model.
+- [ ] Fade the cap in rarefied flow and remove it in subsonic flight.
+  The current atmosphere supplies density alone. Specify air temperature,
+  sound speed and mean free path before using Mach and Knudsen numbers.
+  Document any temporary speed and density gates as synthetic inputs.
+  [Shock formation and ablation](https://www.mdpi.com/2073-4433/9/5/202)
+  motivate checking regime dependence across the descent.
+
+**Acceptance** — Inspect side, oblique and near-axial views. The cap
+stays upstream as the camera moves, clears the solid mesh and disappears
+in vacuum. The rock occludes gas behind it. Check that rotating the camera
+never rotates the flow and that the mesh remains stable near the flow axis.
+
+## Phase 7 — Give the wake a lifetime
+
+- [ ] Replace the 16 m chord with a bounded history of emission in
+  Earth-fixed meters. Assign each parcel a birth time, position, velocity
+  relative to the surrounding air and a share of the wake energy in joules.
+  Deposit energy over simulated time, including partial steps. Document
+  expansion, deceleration and decay parameters.
+- [ ] At the proxy peak the body travels about 134 m per integration step.
+  Interpolate emission along each accepted segment to avoid gaps in the
+  14 m tracking view. Subdivide for display only. Normalize weights so
+  more subdivisions cannot brighten the wake.
+- [ ] Rebuild the visible history from accepted samples after a seek.
+  Use deterministic sample indices for any irregularity. Add sparse cooling
+  grains only when mass is being lost, with independent drag and cooling.
+  Treat them as visual tracers of existing loss. Keep the separate
+  [fragmentation experiment](PLAN.md#optional-fragmentation) unchanged.
+
+**Acceptance** — A single isolated pulse must fade after its source stops.
+Under a finite lifetime, release expired parcels and bound memory by the
+history window. Compare emitted energy at 30, 60 and 120 render frames/s
+within 1% to expose frame-count dependence. Pause, rewind and replay to
+the same instant. Require matching birth times and positions and no stale
+trail across the jump. Check a wider view for abrupt cutoffs.
+
+## Phase 8 — Model surface and core cooling
+
+- [ ] Add an opt-in two-temperature model in [thermal.rs](../physics/src/meteor_entry/thermal.rs).
+  Keep the uniform model as a control. Define shell thickness, conductivity,
+  heat capacities, emissivity and their sources or synthetic ranges.
+  Track shell and core masses and thermal energies as the sphere shrinks.
+- [ ] Apply aerodynamic heating, radiation and ablation at the surface.
+  Exchange `G × (T_surface − T_core)` watts internally with equal and
+  opposite signs, where `G` is conductance in W/K. Account for sensible
+  heat carried away by ejecta and energy transferred as the shell recedes
+  into the core. Handle a vanishing core and the existing mass cutoff.
+- [ ] Specify a low-speed heat exchange law with ambient air temperature
+  and a smooth transition out of the hypersonic approximation. Check
+  sensitivity to shell thickness and conductance against available
+  [ground-test temperature measurements](https://www.sciencedirect.com/science/article/abs/pii/S0019103523004463).
+  Record the limits of extrapolating those tests to a meter-scale body.
+- [ ] Store both temperatures in checkpoints and telemetry. Drive rock
+  emission from the surface. Report when gas emission and residual
+  incandescence separately fall below a documented detection threshold.
+  Do not force a cold endpoint or a fixed dark-flight altitude.
+
+**Acceptance** — With fixed masses and isolated conduction, check conserved
+energy and exponential decay of the temperature difference with time
+constant `1 / (G × (1/C_shell + 1/C_core))`, where each C is in J/K.
+Target 1e−10 relative energy drift for roundoff and 0.1% temperature
+difference error after one time constant for integration accuracy.
+Test zero conductance, an initially cold core, shell recession and cooling
+without mass gain. Halve the step and compare surface temperature, final
+mass, light curve and endpoint time. Start with 1% for nonzero thermal and
+optical peaks and 0.01 s for event times. Reduce the internal step if
+the fastest thermal timescale is unresolved. Record new results alongside
+the uniform control before changing defaults.
+
+## Verification and completion
+
+Keep accepted states in barycentric J2000 SI units. Preserve the fixed
+clock, checkpoint replay and f64 subtraction of the corrected eye before
+GPU conversion. Through Phase 7 require unchanged Phase 3 flight telemetry.
+Compare live and recorded results at equal simulated times across all
+clock rates. Run the [repository checks](PLAN.md#verification-for-each-implementation-phase)
+after each relevant change, plus the following for Bevy changes.
+
+```sh
+cargo test --workspace
+cargo test --test meteor -- --ignored --nocapture
+cargo run -- --offline --capture-meteor
+cargo run -- --offline --capture-landing 1.035 0
+```
+
+- [x] Extend [capture](../src/capture.rs) and the [GPU test](../tests/meteor.rs).
+  Preserve `entry`, `peak` (dynamic pressure) and `last`. Add 5, 9, 12 and
+  20 s, the sampled optical maximum and a late view before the marker
+  replaces the rock. Recompute extrema per model. Skip times beyond an
+  early terminal event. Replace the orange-pixel check with tests for
+  upstream emission, wake decay, exposure and depth occlusion.
+- [x] Repeat the [Phase 3 camera](PLAN.md#fixed-camera-observations) at
+  1280 × 800 and 42° vertical FOV with studio and natural light. At the
+  optical peak rotate the eye offset around local up by 45° and add a
+  view 2° off the flow axis at the same range. Repeat the side view at
+  ten times the range. Convert degrees to radians at input. Save poses,
+  timestamps, model parameters, light curves and labeled images.
+- [x] Check the separate landing camera at 400 km, 10 km and 1.8 m.
+  Keep the depth-tested crossing marker. Contact, explosions, full gas
+  dynamics and quantitative spectral reconstruction remain outside scope.
+- [ ] Compare timing and normalized brightness against an independently
+  documented fireball with known viewing geometry. Record provenance,
+  camera response, saturation and uncertainties. Identify any parameters
+  fitted to that event. A distant observation cannot validate the exact
+  shape of the gas in a close-up. Until those comparisons exist, describe
+  the result as a physically motivated visualization.

@@ -1,12 +1,15 @@
 //! A spherical test particle entering Earth's atmosphere.
 //! States use the crate's barycentric J2000 axes. Heights are radial distances
 //! above a 6,371 km sphere, independent of terrain and rendering.
+//! Use [`LightModel::sample`] on consecutive [`Sample`] values for a relative light curve.
+mod light;
 mod thermal;
 
 use crate::{BodyId, SolarSystem, State, SurfaceFrame};
 use glam::DVec3;
+pub use light::{LightModel, LightPeak, LightSample};
 use std::f64::consts::PI;
-pub use thermal::ThermalModel;
+pub use thermal::{EMISSIVITY, ThermalModel};
 use thermal::{MIN_MASS_KG, Sphere};
 
 const EPOCH_S: f64 = 827_506_800.; // 2026-03-23 03:00 UTC since J2000 noon UTC

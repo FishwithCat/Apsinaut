@@ -4,7 +4,8 @@ use std::f64::consts::PI;
 
 const HEAT_TRANSFER: f64 = 0.1;
 const SPECIFIC_HEAT_J_KG_K: f64 = 1_000.;
-const EMISSIVITY: f64 = 0.9;
+/// Synthetic graybody emissivity shared by cooling and visible surface emission.
+pub const EMISSIVITY: f64 = 0.9;
 const STEFAN_BOLTZMANN_W_M2_K4: f64 = 5.670_374_419e-8;
 const BACKGROUND_K: f64 = 220.;
 const ABLATION_K: f64 = 2_000.;

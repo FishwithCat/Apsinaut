@@ -1,32 +1,81 @@
 //! Side-on camera and emissive wake for Earth entry. Simulation and replay
 //! feed identical display points. Camera corrections never reach the solver.
+mod emission;
 use crate::{
     body::{RenderSurface, SurfaceState},
-    celestial::sample_sky,
+    celestial::{SkyState, sample_sky},
     earth::{BODY, RADIUS_M},
     simulation::{SimulationClock, entry::DisplayPoint},
     view::{self, Orbit},
 };
 use bevy::{
-    camera::visibility::NoFrustumCulling, math::DVec3, prelude::*, reflect::TypePath,
-    render::render_resource::AsBindGroup, shader::ShaderRef,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
+    math::{DQuat, DVec3},
+    prelude::*,
+    reflect::TypePath,
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
 };
+pub use emission::Emission;
 
-pub struct MeteorPlugin;
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum Layer {
+    #[default]
+    Combined,
+    Rock,
+    Gas,
+    Wake,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub enum Angle {
+    #[default]
+    Side,
+    Oblique,
+    Axial,
+    Wide,
+}
+
+#[derive(Resource, Clone, Copy)]
+pub struct MeteorView {
+    pub layer: Layer,
+    pub angle: Angle,
+    pub gas_scale: f64,
+    pub bloom: bool,
+}
+
+impl Default for MeteorView {
+    fn default() -> Self {
+        Self {
+            layer: Layer::Combined,
+            angle: Angle::Side,
+            gas_scale: 1.,
+            bloom: false,
+        }
+    }
+}
+
+pub struct MeteorPlugin {
+    pub bloom: bool,
+}
 
 impl Plugin for MeteorPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<Meteor>::default())
-            .add_systems(Startup, spawn)
-            .add_systems(
-                Update,
-                follow
-                    .after(sample_sky)
-                    .after(view::navigate)
-                    .before(RenderSurface),
-            )
-            .add_systems(Update, draw.after(RenderSurface))
-            .add_systems(Last, sea_time);
+        app.insert_resource(MeteorView {
+            bloom: self.bloom,
+            ..default()
+        })
+        .add_plugins(MaterialPlugin::<Meteor>::default())
+        .add_systems(Startup, spawn)
+        .add_systems(
+            Update,
+            follow
+                .after(sample_sky)
+                .after(view::navigate)
+                .before(RenderSurface),
+        )
+        .add_systems(Update, draw.after(RenderSurface))
+        .add_systems(Last, sea_time);
     }
 }
 
@@ -38,18 +87,34 @@ fn sea_time(clock: Res<SimulationClock>, fixed: Res<Time<Fixed>>, mut time: ResM
     time.advance_to(std::time::Duration::from_secs_f64(t));
 }
 
-fn camera_pose(position_m: DVec3) -> Orbit {
+fn camera_pose(position_m: DVec3, trail: DVec3, angle: Angle) -> Orbit {
     let up = position_m.normalize();
     let east = DVec3::Y.cross(up).normalize();
     let north = up.cross(east);
-    let eye = position_m - 14. * north + 1.8 * up;
+    let side = -14. * north + 1.8 * up;
+    let eye = match angle {
+        // Preserve the original evaluation order for the comparison poses.
+        Angle::Side => position_m - 14. * north + 1.8 * up,
+        Angle::Wide => position_m + 10. * side,
+        Angle::Oblique => position_m + DQuat::from_axis_angle(up, 45_f64.to_radians()) * side,
+        Angle::Axial => {
+            // Look upstream-to-downstream using the same chord as the ribbon.
+            let forward = (-trail).try_normalize().unwrap_or(east);
+            let lateral = forward.cross(up).try_normalize().unwrap_or(east);
+            let (sin, cos) = 2_f64.to_radians().sin_cos();
+            position_m + side.length() * (cos * forward + sin * lateral)
+        }
+    };
     let mut orbit = Orbit::from_degrees(
         eye.x.atan2(eye.z).to_degrees(),
         eye.y.atan2(eye.x.hypot(eye.z)).to_degrees(),
         eye.length() - RADIUS_M,
     );
     // Leave room above and west of the body for the wake.
-    let line = position_m - eye - 1.5 * east + up;
+    let line = match angle {
+        Angle::Axial => position_m - eye,
+        _ => position_m - eye - 1.5 * east + up,
+    };
     orbit.orientation = Some(
         Transform::IDENTITY
             .looking_to(line.as_vec3(), up.as_vec3())
@@ -58,7 +123,13 @@ fn camera_pose(position_m: DVec3) -> Orbit {
     orbit
 }
 
+// Short chord in Earth-fixed meters. Seeking leaves no screen-space history.
+fn trail(entry: &crate::simulation::entry::Timeline, p: DisplayPoint) -> DVec3 {
+    (entry.point(p.elapsed_s - 0.08).position_m - p.position_m).clamp_length_max(16.)
+}
+
 fn follow(
+    view: Res<MeteorView>,
     clock: Res<SimulationClock>,
     time: Res<Time<Fixed>>,
     mut orbit: ResMut<Orbit>,
@@ -67,7 +138,7 @@ fn follow(
 ) {
     let entry = clock.entry().unwrap();
     let p = entry.point(entry.time(time.overstep_fraction_f64()));
-    *orbit = camera_pose(p.position_m);
+    *orbit = camera_pose(p.position_m, trail(entry, p), view.angle);
     camera.rotation = orbit.orientation.unwrap();
     if let Ok(mut window) = windows.single_mut() {
         let mode = if entry.is_live() { "Live" } else { "Replay" };
@@ -95,7 +166,13 @@ struct Meteor {
     #[uniform(1)]
     wake: Vec4,
     #[uniform(2)]
-    heat: Vec4,
+    surface: Vec4,
+    #[uniform(3)]
+    gas: Vec4,
+    #[uniform(4)]
+    plume: Vec4,
+    #[uniform(5)]
+    sun: Vec4,
 }
 
 impl Material for Meteor {
@@ -125,11 +202,15 @@ fn spawn(
     for (mesh, layer) in [(rock, 0.), (Mesh::from(Rectangle::new(2., 2.)), 1.)] {
         commands.spawn((
             NoFrustumCulling,
+            RenderLayers::layer(0).with(1),
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(materials.add(Meteor {
                 head: Vec4::ZERO,
                 wake: Vec3::ZERO.extend(layer),
-                heat: Vec4::ZERO,
+                surface: Vec4::ZERO,
+                gas: Vec4::ZERO,
+                plume: Vec4::ZERO,
+                sun: Vec4::ZERO,
             })),
         ));
     }
@@ -141,6 +222,8 @@ fn relative_head(p: DisplayPoint, eye: DVec3) -> Vec4 {
 }
 
 fn draw(
+    view: Res<MeteorView>,
+    sky: Res<SkyState>,
     clock: Res<SimulationClock>,
     time: Res<Time<Fixed>>,
     orbit: Res<Orbit>,
@@ -151,20 +234,26 @@ fn draw(
     let t = entry.time(time.overstep_fraction_f64());
     let p = entry.point(t);
     let head = relative_head(p, orbit.observer_m(&BODY, &surface));
-    // A short chord through past Earth-fixed positions. Cap it at 16 m in
-    // this close view. Seeking or pausing never leaves screen-space history.
-    let past = entry.point(t - 0.08);
-    let trail = (past.position_m - p.position_m).clamp_length_max(16.);
-    let heat = Vec4::new(
-        ((p.temperature_k - 800.) / 1200.).clamp(0., 1.) as f32,
-        (p.flux_w_m2 / 1e9).sqrt().min(1.) as f32,
-        t as f32,
-        f32::from(p.height_m <= p.radius_m),
-    );
+    let trail = trail(entry, p);
+    let light = Emission::new(p, view.gas_scale);
+    let rock = matches!(view.layer, Layer::Combined | Layer::Rock);
+    let gas = matches!(view.layer, Layer::Combined | Layer::Gas);
+    let wake = matches!(view.layer, Layer::Combined | Layer::Wake);
+    // In natural light, test the ray toward the Sun against the Earth sphere.
+    let sun = if sky.studio {
+        Vec3::new(-0.52, -0.48, 0.71).normalize().extend(1.)
+    } else {
+        let dir = (sky.light_m() - p.position_m).normalize();
+        let visible = p.position_m.dot(dir) >= 0. || p.position_m.cross(dir).length() >= RADIUS_M;
+        (dir.as_vec3() * f32::from(visible)).extend(0.)
+    };
     for (_, material) in materials.iter_mut() {
         material.head = head;
         material.wake = BODY.render_position(trail).extend(material.wake.w);
-        material.heat = heat;
+        material.surface = light.surface.extend(f32::from(rock));
+        material.gas = (light.head * f32::from(gas)).extend(f32::from(p.height_m <= p.radius_m));
+        material.plume = (light.wake * f32::from(wake)).extend(t as f32);
+        material.sun = sun;
     }
 }
 
@@ -179,7 +268,7 @@ mod tests {
         let mut max_error = 0_f64;
         for time in replay.capture_times() {
             let p = replay.point(time);
-            let orbit = camera_pose(p.position_m);
+            let orbit = camera_pose(p.position_m, trail(&replay, p), Angle::Side);
             assert!(orbit.orientation.unwrap().is_normalized());
             for shift in [DVec3::ZERO, DVec3::new(0.03125, 0.25, -0.125)] {
                 let eye = orbit.eye_m(&BODY) + shift;

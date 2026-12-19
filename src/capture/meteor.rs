@@ -1,0 +1,245 @@
+//! Fixed-exposure comparisons and independent GPU measurements on black.
+use super::Sequence;
+use crate::{
+    body::SurfaceState,
+    celestial::SkyState,
+    earth::BODY,
+    meteor::{Angle, Emission, Layer, MeteorView},
+    simulation::{SimulationClock, entry::Timeline},
+    view::{METEOR_EXPOSURE_EV, Orbit},
+};
+use bevy::{
+    camera::{RenderTarget, visibility::RenderLayers},
+    prelude::*,
+    render::{
+        render_resource::{TextureFormat, TextureUsages},
+        view::Tonemapping,
+    },
+};
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+pub(super) struct Shot {
+    pub name: String,
+    time: f64,
+    studio: bool,
+    view: MeteorView,
+    pub linear: bool,
+}
+
+fn write_curve(entry: &Timeline, directory: &Path) {
+    let mut curve = BufWriter::new(File::create(directory.join("light.csv")).unwrap());
+    writeln!(curve, "elapsed_s,height_m,temperature_k,radius_m,efficiency,optical_proxy_w,optical_energy_j,surface_w,head_w,wake_w").unwrap();
+    for t in entry.sample_times() {
+        let p = entry.point(t);
+        let light = Emission::new(p, 1.);
+        writeln!(
+            curve,
+            "{t},{},{},{},{},{},{},{},{},{}",
+            p.height_m,
+            p.temperature_k,
+            p.radius_m,
+            p.light.efficiency,
+            p.light.optical_proxy_w,
+            p.light.optical_energy_j,
+            light.surface_w,
+            light.head_w,
+            light.wake_w
+        )
+        .unwrap();
+    }
+    curve.flush().unwrap();
+}
+
+pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
+    write_curve(entry, directory);
+    let [start, pressure, end] = entry.capture_times();
+    let late = entry.sample_times().rfind(|&time| {
+        let point = entry.point(time);
+        point.height_m > point.radius_m
+    });
+    let optical = entry.point(end).light.peak.elapsed_s;
+    let mut frames = Vec::new();
+    let mut probes = Vec::new();
+    for (label, time) in [
+        ("entry", start),
+        ("5s", 5.),
+        ("optical", optical),
+        ("peak", pressure),
+        ("9s", 9.),
+        ("12s", 12.),
+        ("20s", 20.),
+        ("late", late.unwrap_or(end)),
+        ("last", end),
+    ] {
+        if time > end || (label == "late" && time == end) {
+            continue;
+        }
+        let side = |name: String, layer| Shot {
+            name,
+            time,
+            studio: true,
+            view: MeteorView { layer, ..default() },
+            linear: false,
+        };
+        frames.push(side(label.into(), Layer::Combined));
+        frames.push(Shot {
+            studio: false,
+            ..side(format!("{label}-natural"), Layer::Combined)
+        });
+        if label == "last" {
+            continue;
+        }
+        for (suffix, layer) in [
+            ("rock", Layer::Rock),
+            ("gas", Layer::Gas),
+            ("wake", Layer::Wake),
+        ] {
+            frames.push(side(format!("{label}-{suffix}"), layer));
+        }
+        if matches!(label, "5s" | "optical" | "9s") {
+            probes.push(Shot {
+                linear: true,
+                ..side(format!("{label}-gas"), Layer::Gas)
+            });
+        }
+        if label == "optical" {
+            let mut doubled = side("optical-gas-2x".into(), Layer::Gas);
+            doubled.linear = true;
+            doubled.view.gas_scale = 2.;
+            probes.push(doubled);
+            for (suffix, angle) in [
+                ("oblique", Angle::Oblique),
+                ("axial", Angle::Axial),
+                ("wide", Angle::Wide),
+            ] {
+                for studio in [true, false] {
+                    let lighting = if studio { "" } else { "-natural" };
+                    frames.push(Shot {
+                        name: format!("optical-{suffix}{lighting}"),
+                        time,
+                        studio,
+                        view: MeteorView { angle, ..default() },
+                        linear: false,
+                    });
+                }
+            }
+        }
+    }
+    // Switch targets only once, after all normal sRGB captures.
+    frames.extend(probes);
+    frames
+}
+
+pub(super) fn set_frame(
+    sequence: Res<Sequence>,
+    mut clock: ResMut<SimulationClock>,
+    mut view: ResMut<MeteorView>,
+    mut sky: ResMut<SkyState>,
+    mut camera: Single<(&mut RenderLayers, &mut Tonemapping, &mut RenderTarget), With<Camera3d>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if sequence.frames != 0 {
+        return;
+    }
+    let shot = &sequence.meteor[sequence.index];
+    let offset = shot.time - clock.entry().unwrap().time(1.);
+    clock.retime(1., offset, false);
+    sky.studio = shot.studio;
+    *view = shot.view;
+    *camera.0 = RenderLayers::layer(usize::from(view.layer != Layer::Combined));
+    if shot.linear && *camera.1 != Tonemapping::None {
+        *camera.1 = Tonemapping::None;
+        let mut image = Image::new_target_texture(1280, 800, TextureFormat::Rgba16Float, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        *camera.2 = RenderTarget::Image(images.add(image).into());
+    }
+}
+
+impl Shot {
+    pub fn record(
+        &self,
+        directory: &Path,
+        image: &Image,
+        clock: &SimulationClock,
+        orbit: &Orbit,
+        surface: &SurfaceState,
+        camera: (&Transform, &Projection),
+    ) {
+        let (transform, Projection::Perspective(lens)) = camera else {
+            unreachable!()
+        };
+        let entry = clock.entry().unwrap();
+        let point = entry.point(entry.time(1.));
+        let eye = orbit.observer_m(&BODY, surface);
+        let [x, y, z, w] = transform.rotation.to_array();
+        let clipped = image
+            .data
+            .as_ref()
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|rgba| rgba[..3].contains(&255))
+            .count();
+        let light = Emission::new(point, self.view.gas_scale);
+        let mut file = File::create(directory.join(format!("{}.csv", self.name))).unwrap();
+        writeln!(file, "elapsed_s,j2000_s,eye_x_m,eye_y_m,eye_z_m,qx,qy,qz,qw,vertical_fov_rad,height_m,dynamic_pressure_pa,mass_kg,temperature_k,terrain,camera_ground_m,radius_m,efficiency,optical_proxy_w,surface_w,head_w,wake_w,layer,angle,studio,exposure_ev,tone_curve,bloom,clipped_pixels").unwrap();
+        write!(
+            file,
+            "{},{},{},{},{},{x},{y},{z},{w},{},",
+            point.elapsed_s,
+            clock.current().seconds(),
+            eye.x,
+            eye.y,
+            eye.z,
+            lens.fov
+        )
+        .unwrap();
+        write!(
+            file,
+            "{},{},{},{},{},{},{},{},{},{},{},{},",
+            point.height_m,
+            point.pressure_pa,
+            point.mass_kg,
+            point.temperature_k,
+            surface.status,
+            surface.ground_m,
+            point.radius_m,
+            point.light.efficiency,
+            point.light.optical_proxy_w,
+            light.surface_w,
+            light.head_w,
+            light.wake_w
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{:?},{:?},{},{METEOR_EXPOSURE_EV},Reinhard,{},{clipped}",
+            self.view.layer, self.view.angle, self.studio, self.view.bloom
+        )
+        .unwrap();
+    }
+
+    // Read the actual linear attachment, including MSAA resolve and depth.
+    // Do not reconstruct highlights by inverting the quantized screenshot.
+    pub fn measure(&self, directory: &Path, image: &Image) {
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba16Float);
+        let data = image.clone().try_into_dynamic().unwrap().into_rgba32f();
+        let mut peak = 0_f32;
+        let mut sum = 0_f64;
+        for pixel in data.pixels() {
+            for &channel in &pixel.0[..3] {
+                assert!(channel.is_finite());
+                peak = peak.max(channel);
+                sum += f64::from(channel);
+            }
+        }
+        let mut file = File::create(directory.join(format!("{}-linear.csv", self.name))).unwrap();
+        writeln!(file, "elapsed_s,gas_scale,peak_channel,sum_rgb").unwrap();
+        writeln!(file, "{},{},{peak},{sum}", self.time, self.view.gas_scale).unwrap();
+    }
+}
