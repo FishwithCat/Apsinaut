@@ -2,16 +2,15 @@
 
 import hashlib
 from pathlib import Path
-import struct
 import zlib
 
 import numpy as np
 import rasterio
 import shapefile
 import shapely
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import cKDTree
 
-from build_lod import MIN_FOCAL_PX, MORPH, hierarchy
+from build_lod import angles, directions, triangulate, write_globe
 
 DATA = Path("target/data")
 OUT = Path("assets/earth")
@@ -22,18 +21,6 @@ def polygons(name):
         return shapely.union_all(
             [shapely.geometry.shape(s.__geo_interface__) for s in reader.shapes()]
         )
-
-
-def directions(coords):
-    lon, lat = coords.T
-    return np.column_stack(
-        [np.cos(lat) * np.sin(lon), np.sin(lat), np.cos(lat) * np.cos(lon)]
-    )
-
-
-def angles(xyz):
-    x, y, z = xyz.T
-    return np.column_stack([np.arctan2(x, z), np.arctan2(y, np.hypot(x, z))])
 
 
 def sample(dem, coords):
@@ -100,15 +87,6 @@ def surface_colors(coords, height, depth, land, rng):
 RADIUS_M = 6_371_000
 
 
-def boundary(tri):
-    edges = np.stack([tri, np.roll(tri, -1, axis=1)], axis=-1).reshape(-1, 2)
-    _, first, n = np.unique(
-        np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True
-    )
-    assert n.max() == 2
-    return edges[first[n == 1]]
-
-
 def bake(dem, land, count=98000, tolerance=0.1, peak_block=60):
     rng = np.random.default_rng(42)
     # Limit the chord length so open-ocean vertices cannot cut across long coasts.
@@ -136,15 +114,7 @@ def bake(dem, land, count=98000, tolerance=0.1, peak_block=60):
     grid /= np.linalg.norm(grid, axis=1)[:, None]
     distance, _ = cKDTree(directions(anchors)).query(grid)
     coords = np.vstack([anchors, angles(grid[distance > 1 / np.sqrt(count)])])
-    # Triangulate exactly the same angular samples as the runtime decodes.
-    coords = coords.astype("<f4").astype(float)
-    xyz = directions(coords)
-    faces = ConvexHull(xyz).simplices.copy()
-    a, b, c = xyz[faces].transpose(1, 0, 2)
-    inward = (np.cross(b - a, c - a) * a).sum(axis=1) < 0
-    faces[inward] = faces[inward, ::-1]
-    assert len(faces) == 2 * len(xyz) - 4 and not len(boundary(faces))
-    centers = angles(xyz[faces].sum(axis=1))
+    coords, xyz, faces, centers = triangulate(coords)
     dry = shapely.contains_xy(land, *np.degrees(centers).T)
     heights = np.maximum(0, sample(dem, coords))
     heights[: len(shore)] = 0
@@ -152,19 +122,7 @@ def bake(dem, land, count=98000, tolerance=0.1, peak_block=60):
     colors = surface_colors(
         centers, heights[faces].mean(axis=1), sample(dem, centers), dry, rng
     )
-    points = xyz * (RADIUS_M + heights[:, None])
-    ops = hierarchy(points, heights, faces, dry)
-    print(len(xyz), "vertices,", len(faces), "faces,", len(ops), "collapses")
-    with (OUT / "globe.bin").open("wb") as f:
-        f.write(
-            struct.pack("<4s2I2f", b"LOD2", len(coords), len(ops), MIN_FOCAL_PX, MORPH)
-        )
-        for (lon, lat), h in zip(coords, heights):
-            f.write(struct.pack("<ffh", lon, lat, round(h)))
-        f.write(np.column_stack((colors, ~dry)).astype("u1").tobytes())
-        f.write(faces.astype("<u4").tobytes())
-        for src, dest, scale in ops:
-            f.write(struct.pack("<IIf", int(src), int(dest), scale))
+    write_globe(OUT / "globe.bin", RADIUS_M, coords, xyz, faces, heights, colors, dry)
 
 
 def bake_overview(dem):

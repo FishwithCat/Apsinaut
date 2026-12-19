@@ -25,12 +25,12 @@ impl FromWorld for Lighting {
     }
 }
 
-// Earth-fixed unit direction. W selects natural light or studio lighting.
+// Body-fixed unit direction. W selects natural light or studio lighting.
 fn directions(sun: &SunState) -> [[f32; 4]; 1] {
     if sun.studio {
         return [[0.; 4]];
     }
-    [sun.earth_fixed.as_vec3().extend(1.).to_array()]
+    [sun.body_fixed.as_vec3().extend(1.).to_array()]
 }
 
 fn upload(
@@ -60,14 +60,15 @@ mod tests {
     #[test]
     fn shared_light_uses_earth_fixed_axes() {
         let mut app = App::new();
-        app.insert_resource(SimulationClock::at("2026-03-19T22:47:00Z", true).unwrap())
+        app.insert_resource(crate::earth::BODY)
+            .insert_resource(SimulationClock::at("2026-03-19T22:47:00Z", true).unwrap())
             .add_plugins(CelestialPlugin {
                 studio: false,
                 interactive: false,
             });
         let mut sun = app.world_mut().resource_mut::<SunState>();
         let [v] = directions(&sun);
-        assert_eq!(Vec4::from_array(v).truncate(), sun.earth_fixed.as_vec3());
+        assert_eq!(Vec4::from_array(v).truncate(), sun.body_fixed.as_vec3());
         assert_eq!(v[3], 1.);
         sun.studio = true;
         assert_eq!(directions(&sun)[0][3], 0.);

@@ -70,7 +70,7 @@ impl SimulationClock {
 /// USNO approximate solar coordinates and equation of time, with the
 /// right ascension and mean longitude expressed in radians for subtraction.
 /// https://aa.usno.navy.mil/faq/sun_approx
-fn direction(seconds: f64) -> DVec3 {
+pub fn direction(seconds: f64) -> DVec3 {
     let days = seconds / DAY;
     let g = (357.529 + 0.98560028 * days).to_radians();
     let q = (280.459 + 0.98564736 * days).to_radians();
@@ -91,7 +91,7 @@ fn direction(seconds: f64) -> DVec3 {
 
 #[derive(Resource)]
 pub struct SunState {
-    pub earth_fixed: DVec3,
+    pub body_fixed: DVec3,
     pub studio: bool,
     seconds: f64,
 }
@@ -104,8 +104,9 @@ pub struct CelestialPlugin {
 impl Plugin for CelestialPlugin {
     fn build(&self, app: &mut App) {
         let seconds = app.world().resource::<SimulationClock>().seconds();
+        let model = app.world().resource::<crate::body::Body>().sun;
         app.insert_resource(SunState {
-            earth_fixed: direction(seconds),
+            body_fixed: model(seconds),
             studio: self.studio,
             seconds,
         })
@@ -121,11 +122,16 @@ fn tick(time: Res<Time<Fixed>>, mut clock: ResMut<SimulationClock>) {
     clock.advance(time.delta_secs_f64());
 }
 
-pub fn sample_sun(time: Res<Time<Fixed>>, clock: Res<SimulationClock>, mut sun: ResMut<SunState>) {
+pub fn sample_sun(
+    body: Res<crate::body::Body>,
+    time: Res<Time<Fixed>>,
+    clock: Res<SimulationClock>,
+    mut sun: ResMut<SunState>,
+) {
     let seconds = clock.sample(time.overstep_fraction_f64());
     if seconds != sun.seconds {
         sun.seconds = seconds;
-        sun.earth_fixed = direction(seconds);
+        sun.body_fixed = (body.sun)(seconds);
     }
 }
 
@@ -229,6 +235,7 @@ mod tests {
 
         for frames in [1, 3, 9] {
             let mut app = App::new();
+            app.insert_resource(crate::earth::BODY);
             let mut clock = SimulationClock::at("2000-01-01T12:00:00Z", false).unwrap();
             clock.rate = RATES.len() - 1;
             app.add_plugins(TimePlugin)
@@ -255,6 +262,7 @@ mod tests {
     #[test]
     fn paused_clock_seeks_and_studio_switch_preserves_solar_direction() {
         let mut app = App::new();
+        app.insert_resource(crate::earth::BODY);
         app.init_resource::<Time<Fixed>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(SimulationClock::at("2026-03-20T00:00:00Z", false).unwrap())
@@ -282,12 +290,12 @@ mod tests {
         let state = app.world().resource::<SunState>();
         assert!(state.studio);
         // Both paths evaluate the exact same whole-second timestamp.
-        assert_eq!(state.earth_fixed, sun("2026-03-20T01:00:00Z"));
+        assert_eq!(state.body_fixed, sun("2026-03-20T01:00:00Z"));
         press(&mut app, KeyCode::BracketLeft);
         press(&mut app, KeyCode::KeyP);
         assert!(!app.world().resource::<SimulationClock>().paused);
         assert_eq!(
-            app.world().resource::<SunState>().earth_fixed,
+            app.world().resource::<SunState>().body_fixed,
             sun("2026-03-20T00:00:00Z")
         );
     }

@@ -1,17 +1,31 @@
+mod body;
 mod capture;
 mod celestial;
 mod earth;
 mod landing;
 mod lighting;
+mod moon;
+mod terrain;
 mod view;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
-    let args: Vec<_> = std::env::args().filter(|arg| arg != "--offline").collect();
+    let mut args: Vec<_> = std::env::args().filter(|arg| arg != "--offline").collect();
+    let body = match body::select(&mut args) {
+        Ok(body) => body,
+        Err(e) => {
+            eprintln!("{e}");
+            return AppExit::error();
+        }
+    };
     if let Some(mode) = args.get(1)
         && matches!(mode.as_str(), "--terrain-size" | "--prepare-terrain")
     {
+        if body.name != earth::BODY.name {
+            eprintln!("{mode} requires Earth's streaming terrain");
+            return AppExit::error();
+        }
         let (coords, remainder) = args[2..].as_chunks::<2>();
         if coords.is_empty() || !remainder.is_empty() {
             eprintln!("Expected one or more longitude latitude pairs in degrees");
@@ -19,7 +33,7 @@ fn main() -> AppExit {
         }
         let points = coords
             .iter()
-            .map(|pair| landing::Destination::parse(pair).map(|d| d.view(0.).subpoint_m()))
+            .map(|pair| landing::Destination::parse(pair).map(|d| d.view(0.).subpoint_m(&body)))
             .collect::<Result<Vec<_>, _>>();
         match points
             .map_err(String::from)
@@ -32,7 +46,15 @@ fn main() -> AppExit {
             }
         }
     }
-    let mut capture = args.iter().find_map(|arg| capture::Capture::from_arg(arg));
+    let mut capture = args
+        .iter()
+        .find_map(|arg| capture::Capture::from_arg(arg, &body));
+    if let Some(mode) = capture
+        && !mode.supports(&body)
+    {
+        eprintln!("This capture uses an Earth-specific camera path or daylight sequence");
+        return AppExit::error();
+    }
     let mut landing = None;
     if let Some(i) = args.iter().position(|v| {
         matches!(
@@ -54,7 +76,7 @@ fn main() -> AppExit {
         }
     }
     let utc = args.iter().position(|v| v == "--utc");
-    let start = utc.map_or("2026-03-20T07:00:00Z", |i| {
+    let start = utc.map_or(body.start_utc, |i| {
         args.get(i + 1).map_or("", String::as_str)
     });
     let paused = capture.is_some() || args.iter().any(|v| v == "--paused");
@@ -93,20 +115,24 @@ fn main() -> AppExit {
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Apsinaut · Earth".into(),
+                title: format!("Apsinaut · {}", body.name),
                 resolution: (1280, 800).into(),
                 ..default()
             }),
             ..default()
         }));
     }
-    app.insert_resource(clock)
+    app.insert_resource(body)
+        .init_resource::<body::SurfaceState>()
+        .configure_sets(Update, body::RenderSurface.after(view::navigate))
+        .insert_resource(clock)
         .add_plugins(celestial::CelestialPlugin {
             studio,
             interactive: capture.is_none(),
         })
         .add_plugins(lighting::LightingPlugin);
-    app.add_plugins((earth::EarthPlugin, view::ViewPlugin));
+    app.add_plugins(view::ViewPlugin);
+    (body.install)(&mut app);
     if let Some(mode) = capture {
         app.add_plugins(mode);
     } else {

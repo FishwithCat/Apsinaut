@@ -1,7 +1,7 @@
 //! Conforming, camera-local refinement. Every edge decision depends only on
 //! the two endpoints. Adjacent faces therefore reference the same midpoint.
-use super::{DVec3, RADIUS_M, Site};
-use crate::earth::dem::{MAX_ZOOM_M, OVERVIEW_M, Stream, smooth};
+use super::{DVec3, Site, Terrain};
+use crate::terrain::{MAX_ZOOM_M, OVERVIEW_M, smooth};
 use std::collections::HashMap;
 
 // Below this height projected spacing never exceeds the 46 m floor.
@@ -15,15 +15,16 @@ pub(super) struct Influence {
     pub water: f32,
 }
 
-pub(super) struct Detail<'a> {
-    pub field: &'a Stream,
+pub(super) struct Detail<'a, T> {
+    pub field: &'a T,
+    pub radius_m: f64,
     pub center: DVec3,
     pub zoom: f64,
 }
 
-impl Detail<'_> {
+impl<T: Terrain> Detail<'_, T> {
     fn distance(&self, p: DVec3) -> f64 {
-        self.center.distance(p.normalize() * RADIUS_M)
+        self.center.distance(p.normalize() * self.radius_m)
     }
 
     /// The outer support includes chords that cross the disk without any
@@ -114,15 +115,15 @@ impl Detail<'_> {
                 continue;
             }
             let radial = site.point.normalize();
-            let p = radial * RADIUS_M;
-            let (height, weight) = self.field.terrain(p, self.center.distance(p));
+            let p = radial * self.radius_m;
+            let (height, weight) = self.field.elevation(p, self.center.distance(p));
             let mix = weight * strength;
-            let mut position = site.point.lerp(radial * (RADIUS_M + height), mix);
+            let mut position = site.point.lerp(radial * (self.radius_m + height), mix);
             let mut h = site.height + (height as f32 - site.height) * mix as f32;
             // Classify the measured sample before blending elevations.
             // Otherwise oceans over a coarse land face appear all at once
             // when the last trace of the previous relief disappears.
-            let mut water = (1. - smooth(0.02, 0.6, height.abs())) as f32;
+            let mut water = T::water(height);
             if i >= original {
                 let (a, b, t) = parents[i - original];
                 let sea = (influence[a].water + influence[b].water) * 0.5;
@@ -146,7 +147,12 @@ impl Detail<'_> {
 
 /// Signed relief along the radial under the observer. The ray test uses
 /// exactly the same triangles and vertices that are sent to the renderer.
-pub(super) fn contact(sites: &[Site], triangles: &[Triangle], ray: DVec3) -> Option<f64> {
+pub(super) fn contact(
+    sites: &[Site],
+    triangles: &[Triangle],
+    ray: DVec3,
+    radius_m: f64,
+) -> Option<f64> {
     triangles.iter().find_map(|&(_, ids)| {
         let [a, b, c] = ids.map(|i| sites[i].point);
         if a.cross(b).dot(ray) < 0. || b.cross(c).dot(ray) < 0. || c.cross(a).dot(ray) < 0. {
@@ -154,27 +160,6 @@ pub(super) fn contact(sites: &[Site], triangles: &[Triangle], ray: DVec3) -> Opt
         }
         let n = (b - a).cross(c - a);
         let denom = n.dot(ray);
-        (denom > 0.).then(|| n.dot(a) / denom - RADIUS_M)
+        (denom > 0.).then(|| n.dot(a) / denom - radius_m)
     })
-}
-
-/// Height bands are illustrative. Preserve the source material when only
-/// partially refined. A zero-height sea is flat in the elevation product.
-pub(super) fn tint(base: [f32; 4], sites: [Site; 3], weight: f32, latitude: f32) -> [f32; 4] {
-    use bevy::math::Vec3;
-    let h = sites.map(|v| v.height).iter().sum::<f32>() / 3.;
-    let dry = Vec3::new(base[0], base[1], base[2]);
-    let low = if base[3] < 0.5 {
-        dry.lerp(Vec3::new(0.09, 0.27, 0.105), 0.65)
-    } else {
-        Vec3::new(0.12, 0.32, 0.13)
-    };
-    let snowline = (6440. - latitude * latitude * 1.32).max(1100.);
-    let rock = Vec3::new(0.30, 0.235, 0.19);
-    let color = low.lerp(rock, smooth(700., 3200., h as f64) as f32).lerp(
-        Vec3::new(0.72, 0.81, 0.90),
-        smooth(snowline as f64, (snowline + 900.) as f64, h as f64) as f32,
-    );
-    let rgb = dry.lerp(color, weight);
-    [rgb.x, rgb.y, rgb.z, base[3]]
 }

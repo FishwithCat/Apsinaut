@@ -1,18 +1,89 @@
 # Apsinaut
 
-Run `cargo run` from the repository root to explore the low-poly Earth. The
-base mesh ships with the application. In globe mode, drag with the left
-mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
+Run `cargo run` from the repository root to explore Earth or
+`cargo run -- --body moon` to [explore the Moon](#exploring-the-moon).
+In globe mode, drag with the left mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
 Right-click to land or press **G** to descend at the current subpoint.
 Press **R** to reset. The view tilts toward the horizon below 300 km.
-Every location uses the same terrain, water and atmospheric rendering.
 Camera tracks are available only through [acceptance captures](#wenchang-ascent).
 
 ![Earth as rendered at startup](docs/earth.png)
 
+## Exploring the Moon
+
+Select one body per run. Earth is the default. The Moon uses the same
+orbit, landing, time and lighting controls. All lunar data ships with
+the application and no Earth elevation service runs in a lunar scene.
+
+```sh
+cargo run -- --body moon
+cargo run -- --body moon --land -20.08 9.62
+cargo run -- --body earth
+```
+
+![Moon at the default lunar time](docs/moon.png)
+
+The Moon opens at 0° E, 5° N, 3,700 km above the reference sphere on
+2026-03-06 at 12:00 UTC. The [lunar renderer](src/moon.rs) uses signed
+LOLA elevations and LROC colors from the [NASA CGI Moon Kit](https://science.nasa.gov/svs/cgi-moon-kit/).
+See the [credits, data limitations and rebuild instructions](assets/moon/NOTICE.md).
+Local elevations are spaced about 3.8 km apart at the equator. Mesh
+refinement interpolates the measurements. Landing demonstrates contact
+with the rendered surface and cannot establish the safety of a real site.
+
+The lunar Sun moves west at a constant rate with a
+[29.53-day mean solar day](https://science.nasa.gov/eclipses/glossary/)
+and zero declination. It crosses 0° longitude at the
+[March 3, 2026 full Moon](https://aa.usno.navy.mil/calculated/moon/phases?year=2026).
+This approximation omits libration, eclipses, orbital eccentricity and
+axial tilt. Use **L** for a camera-relative studio light on the night side.
+
+### Lunar verification
+
+```sh
+cargo run -- --body moon --capture-globe
+cargo run -- --body moon --capture-landing -20.08 9.62
+cargo test lunar_lod
+cargo test --test moon -- --ignored
+```
+
+The GPU test compares near-side and far-side brightness and checks the
+transition from a downward view to the airless horizon at touchdown.
+The stills use studio light, 1280 × 800 pixels and a 42° vertical field of
+view. Pass `--utc 2026-03-06T12:00:00Z` to reproduce the startup lighting.
+Lunar captures go under `target/moon`. Earth keeps its existing paths.
+The Earth streaming commands and Earth-specific camera tracks require
+the Earth scene.
+
+| Check | Observations |
+| --- | --- |
+| `globe/near` and `globe/far` at 3,700 km | The near side shows darker maria. The far side has brighter, heavily cratered terrain. |
+| Both poles and the 180° seam at 400 km | No visible openings. The mesh test checks bit-identical shared edges across refinement and batch changes. |
+| Copernicus at 20.08° W, 9.62° N | The 400 km view shows the rim. The 40, 10 and 2 km approach resolves broad slopes. The underlying raster limits detail below 500 m. |
+| Same site at 30 m and 1.8 m | Stars remain visible above the rim. The eye follows the signed mesh below the reference sphere. The CPU test independently checks the final GPU vertices to within 2 mm. |
+
+### Adding a body
+
+Define a [Body](src/body.rs) and register it in `BODIES`. It supplies a
+reference radius, home view, default UTC, body-fixed light direction,
+sky setting, capture poses and a renderer installer. The current sky
+options are vacuum and Earth's atmosphere. The camera and picking use
+the active radius. Body-fixed positions are in meters with +Y north,
++Z at 0° E on the equator and +X at 90° E.
+
+For a solid body implement [Terrain](src/terrain.rs) and install it with
+`terrain::install::<T>`. Supply a baked globe, local elevation samples,
+a revision for cache invalidation and a Bevy material. The shared code
+handles LOD, floating origins, culling, mesh uploads and ground contact.
+[Earth](src/earth.rs) adds streamed elevation, water and atmospheric
+scattering. The Moon uses a resident grid and an airless material.
+A custom renderer such as an emissive star can install its own systems
+in `RenderSurface` and publish `SurfaceState` without loading a terrain mesh.
+Scenes currently have one active body and no relative orbital motion.
+
 ## Sun and simulation time
 
-Interactive sessions start at **2026-03-20 07:00 UTC**, at 1×. The window
+Earth sessions start at **2026-03-20 07:00 UTC**, at 1×. The window
 title shows the current lighting mode, UTC date, time and rate. Move the
 camera freely or switch views without changing the position of the Sun.
 
@@ -39,11 +110,11 @@ with an explicit offset. The clock stores f64 seconds since 2000-01-01
 the previous and current timestamps before evaluating the Sun analytically.
 Rate changes affect elapsed simulated time. There is no orbit integrator yet.
 
-The model uses the [US Naval Observatory's approximate solar coordinates](https://aa.usno.navy.mil/faq/sun_approx)
+The Earth model uses the [US Naval Observatory's approximate solar coordinates](https://aa.usno.navy.mil/faq/sun_approx)
 and equation of time. UTC approximates UT1 with 86,400 seconds per day.
 It omits leap seconds, atmospheric refraction and solar parallax. The
 seasonal declination changes which polar regions receive sunlight.
-The [lighting plugin](src/lighting.rs) sends one Earth-fixed unit vector and
+The [lighting plugin](src/lighting.rs) sends one body-fixed unit vector and
 the lighting mode to a shared 16-byte buffer for terrain, water and sky.
 The clock can change without moving the render origin or rebuilding terrain.
 
@@ -400,14 +471,14 @@ be lost. Near the surface, the streamed DEM refines the coarse outlines.
 
 ### Continuous global level of detail
 
-The [baker](tools/build_lod.py) starts with 115,705 vertices and 231,406
+For Earth the [baker](tools/build_lod.py) starts with 115,705 vertices and 231,406
 triangles on a single closed sphere. It records 113,237 reversible edge
 collapses. Each round picks nonadjacent vertices, rejects inverted or
 narrow replacement triangles and only moves coast vertices along the
 shore. A collapse removes the pair of incident faces. Every other face
 keeps its color and uses the surviving vertex.
 
-The [runtime](src/earth/lod.rs) uses camera distance to each source vertex,
+The [runtime](src/terrain/lod.rs) uses camera distance to each source vertex,
 vertical field of view and viewport height. The edge-length target is 32
 pixels inland or at sea and 4 pixels along the coast. Inland elevation
 differences have a 0.4 pixel budget. These estimates apply at every
@@ -422,7 +493,7 @@ inequality, the first move then finishes before another corner of the
 same face can move. One index map resolves the whole fan, including the
 date line and polar regions. Reversing the camera path retraces the same surface.
 
-[Patch ownership](src/earth/lod/patches.rs) uses Cartesian bins of width
+[Patch ownership](src/terrain/lod/patches.rs) uses Cartesian bins of width
 750 km. Above the streaming threshold the renderer groups faces into
 2,500 km bins to reduce draw calls. The face IDs, collapse decisions
 and shared edge samples are independent of partition size. Bounds include
@@ -453,7 +524,7 @@ Each collapse stores two u32 vertex indices and one f32 error scale in meters.
 
 ### Terrain relief
 
-In orbit the renderer adds up to 50% of a vertex's elevation along its
+In Earth orbit the renderer adds up to 50% of a vertex's elevation along its
 local radius. Elevations up to 1,000 m stay at source scale. A cubic
 smoothstep increases the lift from zero at 1,000 m to its maximum at
 3,000 m. A second smoothstep fades out the lift as the camera descends

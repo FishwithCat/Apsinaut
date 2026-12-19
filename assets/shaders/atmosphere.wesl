@@ -7,18 +7,6 @@ const BETA_M = 3.996e-6;
 const MIE_EXTINCTION = 4.440e-6;
 const OZONE = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 
-// Earth-fixed unit direction, W selects natural lighting.
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> solar: vec4<f32>;
-
-fn natural() -> bool {
-    return solar.w > 0.5;
-}
-
-fn globe_sun(world_from_view: mat4x4<f32>) -> vec3<f32> {
-    if natural() { return solar.xyz; }
-    return normalize((world_from_view * vec4(-0.78, 0.52, 1.0, 0.0)).xyz);
-}
-
 // Artistic diffuse skylight fades through twilight. Keep a little blue
 // ambient light on the night side for silhouettes and dark adaptation.
 fn skylight(elevation_sine: f32) -> vec3<f32> {

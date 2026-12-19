@@ -1,7 +1,7 @@
 //! Vertical visual approach above a chosen subpoint. This moves the observer,
 //! independently of orbital dynamics. All heights are in meters.
 use crate::{
-    earth::{RADIUS_M, dem::Stream},
+    body::{Body, SurfaceState},
     view::{Orbit, navigate},
 };
 use bevy::{
@@ -53,11 +53,11 @@ impl Destination {
         }
     }
 
-    // The globe picker intersects the sea-level sphere. Terrain correction
+    // The globe picker intersects the reference sphere. Terrain correction
     // happens vertically along the selected radius, without sliding the site.
-    fn pick(origin: DVec3, dir: DVec3) -> Option<Self> {
+    fn pick(radius_m: f64, origin: DVec3, dir: DVec3) -> Option<Self> {
         let mid = -origin.dot(dir);
-        let disc = RADIUS_M * RADIUS_M - origin.cross(dir).length_squared();
+        let disc = radius_m * radius_m - origin.cross(dir).length_squared();
         if disc < 0. || mid <= 0. {
             return None;
         }
@@ -98,7 +98,8 @@ fn drive(
     mut approach: ResMut<Approach>,
     mut orbit: ResMut<Orbit>,
     time: Res<Time>,
-    stream: Res<Stream>,
+    body: Res<Body>,
+    surface: Res<SurfaceState>,
     input: Controls,
 ) {
     let axis = |a, b| i32::from(input.keys.pressed(a)) - i32::from(input.keys.pressed(b));
@@ -121,7 +122,7 @@ fn drive(
         return;
     }
     if input.keys.just_pressed(KeyCode::KeyG) {
-        *approach = Approach::Start(Destination::from_direction(orbit.eye_m()));
+        *approach = Approach::Start(Destination::from_direction(orbit.eye_m(&body)));
     }
     if input.mouse.just_pressed(MouseButton::Right)
         && let Some(pos) = input.window.cursor_position()
@@ -129,7 +130,8 @@ fn drive(
         let (camera, transform) = *input.camera;
         if let Ok(ray) = camera.viewport_to_world(transform, pos)
             && let Some(destination) = Destination::pick(
-                transform.translation().as_dvec3() * RADIUS_M,
+                body.radius_m,
+                transform.translation().as_dvec3() * body.radius_m,
                 ray.direction.as_dvec3().normalize(),
             )
         {
@@ -144,7 +146,7 @@ fn drive(
         }
         // Once the local footprint is available, blend it during descent.
         // Distant overview downloads must not pause the camera.
-        Approach::Descending(target, elapsed) if !stream.waiting => {
+        Approach::Descending(target, elapsed) if !surface.waiting => {
             let seconds = (elapsed + time.delta_secs_f64()).min(DURATION);
             *orbit = target.at(seconds);
             *approach = if seconds == DURATION {
@@ -162,30 +164,31 @@ fn title(
     sun: Res<crate::celestial::SunState>,
     mut window: Single<&mut Window>,
     orbit: Res<Orbit>,
-    stream: Res<Stream>,
+    body: Res<Body>,
+    surface: Res<SurfaceState>,
     approach: Res<Approach>,
 ) {
-    let dest = Destination::from_direction(orbit.eye_m());
+    let dest = Destination::from_direction(orbit.eye_m(&body));
     let mode = if !matches!(*approach, Approach::Idle) {
         "Descending"
     } else if orbit.altitude_m <= EYE_M {
         "Landed"
     } else {
-        "Earth"
+        "Orbit"
     };
-    let status = stream.status(orbit.subpoint_m());
+    let status = surface.status;
     let clearance = if orbit.altitude_m > 20000. {
         format!("{:.1} km", orbit.altitude_m / 1000.)
     } else {
         format!(
             "{:.1} m AGL · ground {:.0} m",
             orbit.altitude_m - EYE_M,
-            stream.ground_m
+            surface.ground_m
         )
     };
     let text = format!(
-        "Apsinaut · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
-        dest.lon, dest.lat
+        "Apsinaut · {} · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
+        body.name, dest.lon, dest.lat
     );
     let text = format!("{text} · {}", clock.label(&sun));
     if window.title != text {
@@ -213,29 +216,30 @@ mod tests {
     fn interactive_approach_waits_and_can_be_interrupted() {
         let target = Destination::parse(&["86.925".into(), "27.9881".into()]).unwrap();
         let mut app = App::new();
-        app.insert_resource(
-            crate::celestial::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
-        )
-        .init_resource::<Time<Fixed>>()
-        .add_plugins(crate::celestial::CelestialPlugin {
-            studio: false,
-            interactive: false,
-        })
-        .init_resource::<Time>()
-        .init_resource::<Orbit>()
-        .init_resource::<Stream>()
-        .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<ButtonInput<MouseButton>>()
-        .init_resource::<AccumulatedMouseMotion>()
-        .init_resource::<AccumulatedMouseScroll>()
-        .add_plugins(LandingPlugin(Some(target)))
-        .add_systems(Update, navigate);
+        app.insert_resource(crate::earth::BODY)
+            .insert_resource(
+                crate::celestial::SimulationClock::at("2026-03-20T07:00:00Z", true).unwrap(),
+            )
+            .init_resource::<Time<Fixed>>()
+            .add_plugins(crate::celestial::CelestialPlugin {
+                studio: false,
+                interactive: false,
+            })
+            .init_resource::<Time>()
+            .insert_resource(Orbit::home(&crate::earth::BODY))
+            .init_resource::<SurfaceState>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .add_plugins(LandingPlugin(Some(target)))
+            .add_systems(Update, navigate);
         app.world_mut().spawn(Window::default());
         app.world_mut().spawn(Camera3d::default());
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(250));
-        app.world_mut().resource_mut::<Stream>().waiting = true;
+        app.world_mut().resource_mut::<SurfaceState>().waiting = true;
         for _ in 0..15 {
             app.update();
         }
@@ -250,7 +254,7 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .press(key);
         }
-        app.world_mut().resource_mut::<Stream>().waiting = false;
+        app.world_mut().resource_mut::<SurfaceState>().waiting = false;
         app.update();
         let orbit = app.world().resource::<Orbit>();
         let (height, heading) = (orbit.altitude_m, orbit.heading);
@@ -270,9 +274,10 @@ mod tests {
 
     #[test]
     fn pick_rejects_space_and_uses_visible_hemisphere() {
-        let eye = DVec3::Z * (RADIUS_M + 400000.);
-        assert!(Destination::pick(eye, DVec3::X).is_none());
-        let site = Destination::pick(eye, DVec3::NEG_Z).unwrap();
+        let radius = crate::moon::BODY.radius_m;
+        let eye = DVec3::Z * (radius + 400000.);
+        assert!(Destination::pick(radius, eye, DVec3::X).is_none());
+        let site = Destination::pick(radius, eye, DVec3::NEG_Z).unwrap();
         assert_eq!((site.lon, site.lat), (0., 0.));
     }
 }

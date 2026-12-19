@@ -1,33 +1,11 @@
+import package::shaders::lighting::{globe_sun, natural};
 import package::shaders::ocean::{edge_foam, ocean};
 import package::shaders::hillshade::hillshade;
-import package::shaders::atmosphere::{atmosphere, sunlight, globe_sun, natural, skylight, surface_light, EARTH_RADIUS};
-import bevy_pbr::render::{
-    forward_io::{Vertex, VertexOutput, decompress_vertex},
-    mesh_view_bindings::view,
-};
+import package::shaders::atmosphere::{atmosphere, sunlight, skylight, surface_light, EARTH_RADIUS};
+import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 
-struct Origins {
-    // Terrain origin relative to eye in radii and eye modulo 4096 m.
-    terrain: vec4<f32>,
-    ocean: vec4<f32>,
-}
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> origins: Origins;
-
-@vertex
-fn vertex(input: Vertex) -> VertexOutput {
-    let v = decompress_vertex(input, input.instance_index);
-    let p = v.position + origins.terrain.xyz;
-    var out: VertexOutput;
-    // The shared origin is subtracted in f64 on the CPU.
-    let local = (view.view_from_world * vec4(p, 0.0)).xyz;
-    out.position = view.clip_from_view * vec4(local, 1.0);
-    out.world_position = vec4(p, 1.0);
-    out.world_normal = v.normal;
-    out.uv = v.uv;
-    out.color = v.color;
-    out.uv_b = v.uv_b;
-    return out;
-}
+// Eye modulo 4096 m for the periodic wave lattice.
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> ocean_origin: vec4<f32>;
 
 fn facet(p: vec2<f32>) -> f32 {
     let q = p / 8.0;
@@ -72,7 +50,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let shelf = smoothstep(0.04,0.12,in.color.a) * (1.0-smoothstep(0.55,0.66,in.color.a));
     let beach = shelf * (1.0-smoothstep(4.0,9.0,in.uv_b.x));
     let beach_weight = coverage * (1.0-smoothstep(900.0,6000.0,length(meters)));
-    let point = meters + origins.ocean.xyz;
+    let point = meters + ocean_origin.xyz;
     var sand = vec3(0.98,0.72,0.34);
     if beach*beach_weight > 0.0 {
         // Periodic 8 m triangles. Blend the three projections at oblique latitudes.

@@ -1,9 +1,9 @@
-//! Global progressive mesh in Earth-fixed meters. Collapse selection is shared
+//! Global progressive mesh in body-fixed meters. Collapse selection is shared
 //! across all patches so every copy of a boundary vertex moves identically.
 mod patches;
 pub(super) use patches::{PatchCache, View};
 mod detail;
-use super::{RADIUS_M, dem::Stream, position_m, terrain_lift_m};
+use super::{Body, Terrain};
 use bevy::{
     asset::RenderAssetUsages, math::DVec3, prelude::*, render::render_resource::PrimitiveTopology,
 };
@@ -27,7 +27,10 @@ struct Face {
     color: [f32; 4],
 }
 
+#[derive(Resource)]
 pub(super) struct Planet {
+    pub body: Body,
+    lift_m: fn(f64) -> f64,
     patches: Vec<patches::Patch>,
     batches: Vec<patches::Patch>,
     sites: Vec<Site>,
@@ -54,8 +57,8 @@ fn float_at(bytes: &[u8], at: usize) -> f32 {
 }
 
 impl Planet {
-    pub fn load() -> Self {
-        let globe = include_bytes!("../../assets/earth/globe.bin");
+    pub fn load<T: Terrain>(body: Body) -> Self {
+        let globe = T::GLOBE;
         assert_eq!(&globe[..4], b"LOD2");
         let n = u32_at(globe, 4);
         let count = u32_at(globe, 8);
@@ -69,7 +72,7 @@ impl Planet {
             let [lon, lat] = [0, 4].map(|i| f64::from(float_at(v, i)));
             let height = i16::from_le_bytes([v[8], v[9]]);
             sites.push(Site {
-                point: position_m(lon, lat, f64::from(height)),
+                point: body.position_m(lon, lat, f64::from(height)),
                 height: f32::from(height),
                 shelter: 0.,
             });
@@ -89,7 +92,7 @@ impl Planet {
         // the current neighbors would make lighting jump at every collapse.
         let heights: Vec<_> = sites
             .iter()
-            .map(|s| s.height + terrain_lift_m(s.height as f64) as f32)
+            .map(|s| s.height + T::lift_m(s.height as f64) as f32)
             .collect();
         let shelter = super::shelter(&heights, faces.iter().map(|f| f.corners), |a, b| {
             sites[a].point.distance(sites[b].point) as f32
@@ -108,6 +111,8 @@ impl Planet {
             })
             .collect();
         Self {
+            body,
+            lift_m: T::lift_m,
             patches: patches::partition(&sites, &faces, &operations, 750_000.),
             batches: patches::partition(&sites, &faces, &operations, 2_500_000.),
             sites,
@@ -149,8 +154,8 @@ impl Planet {
         let mut sites = self.sites.clone();
         if relief > 0. {
             for site in &mut sites {
-                if site.height > 1000. {
-                    let lift = terrain_lift_m(f64::from(site.height)) * relief;
+                let lift = (self.lift_m)(f64::from(site.height)) * relief;
+                if lift != 0. {
                     site.point += site.point.normalize() * lift;
                     site.height += lift as f32;
                 }
@@ -168,7 +173,7 @@ impl Planet {
         (selection, sites)
     }
 
-    fn emit(
+    fn emit<T: Terrain>(
         &self,
         origin: DVec3,
         sites: &[Site],
@@ -177,7 +182,7 @@ impl Planet {
     ) -> Mesh {
         let points: Vec<_> = sites
             .iter()
-            .map(|site| super::render_position(site.point - origin))
+            .map(|site| self.body.render_position(site.point - origin))
             .collect();
         let n = triangles.len() * 3;
         let mut positions = Vec::with_capacity(n);
@@ -197,8 +202,8 @@ impl Planet {
             // Solve the height gradient once per face. Screen derivatives
             // of kilometer-scale heights lose precision near the ground.
             let [x, y, z] = ids.map(|i| sites[i].height);
-            let dx = (b - a) * RADIUS_M as f32;
-            let dy = (c - a) * RADIUS_M as f32;
+            let dx = (b - a) * self.body.radius_m as f32;
+            let dy = (c - a) * self.body.radius_m as f32;
             let cross = dx.cross(dy);
             let slope = (dy.cross(cross) * (x - y) + cross.cross(dx) * (x - z))
                 / cross.length_squared().max(1e-12);
@@ -208,7 +213,8 @@ impl Planet {
             let weight = detail.iter().map(|d| d.weight).sum::<f32>() / 3.;
             let mut color = if weight > 0. {
                 let latitude = sites[ids[0]].point.normalize().y.asin().abs().to_degrees() as f32;
-                detail::tint(face.color, ids.map(|i| sites[i]), weight, latitude)
+                let height = (x + y + z) / 3.;
+                T::tint(face.color, height, weight, latitude)
             } else {
                 face.color
             };
@@ -255,12 +261,13 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::earth::{BODY, RADIUS_M, dem::Stream, position_m};
     use std::collections::HashSet;
     use std::sync::OnceLock;
 
     fn globe() -> &'static Planet {
         static PLANET: OnceLock<Planet> = OnceLock::new();
-        PLANET.get_or_init(Planet::load)
+        PLANET.get_or_init(|| Planet::load::<Stream>(BODY))
     }
 
     fn eye(lon: f64, lat: f64, h: f64) -> DVec3 {
@@ -306,7 +313,7 @@ mod tests {
             let point = eye(lon, lat, 0.);
             for offset in [DVec3::new(14., 1.8, -7.), DVec3::new(-27., 8., 32.)] {
                 let origin = point + offset;
-                let local = super::super::ocean_origin(origin) + (point - origin).as_vec3();
+                let local = crate::earth::ocean_origin(origin) + (point - origin).as_vec3();
                 let delta = local.as_dvec3() - point;
                 let error = delta - period * (delta / period).round();
                 // 1 mm covers f32 addition and rounding within one 4096 m period,
@@ -370,56 +377,90 @@ mod tests {
 
     #[test]
     fn rendered_edges_join_across_cached_patches_and_lod_changes() {
-        use std::collections::HashMap;
-        let planet = globe();
         for (lon, lat) in [(180., 66.), (0., 90.), (0., -90.), (0., 0.)] {
             let center = eye(lon, lat, 0.);
-            let field = Stream::flat(center, 100.);
-            let mut cache = PatchCache::default();
-            let mut meshes = HashMap::new();
-            for zoom in [8., 9., 2000., 400_000., 649_999., 650_001., 8.] {
-                let frame = cache.update(planet, view_at(center, zoom), &field);
-                for (id, mesh) in frame.changes {
-                    if let Some(m) = mesh {
-                        meshes.insert(id, m);
-                    } else {
-                        meshes.remove(&id);
-                    }
+            check_edges(globe(), &Stream::flat(center, 100.), lon, lat);
+        }
+    }
+
+    fn check_edges(planet: &Planet, field: &impl Terrain, lon: f64, lat: f64) {
+        use std::collections::HashMap;
+        let center = planet
+            .body
+            .position_m(lon.to_radians(), lat.to_radians(), 0.);
+        let mut cache = PatchCache::default();
+        let mut meshes = HashMap::new();
+        for zoom in [8., 9., 2000., 400_000., 649_999., 650_001., 8.] {
+            // Inspect the full downward hemisphere. A narrow camera may
+            // legitimately cull a neighboring patch inside the test disk.
+            let view = View {
+                half_angle: std::f64::consts::FRAC_PI_2,
+                ..view_at(center, zoom)
+            };
+            let frame = cache.update(planet, view, field);
+            for (id, mesh) in frame.changes {
+                if let Some(m) = mesh {
+                    meshes.insert(id, m);
+                } else {
+                    meshes.remove(&id);
                 }
-                let mut edges = HashSet::new();
-                for mesh in meshes.values() {
-                    let points = mesh
-                        .attribute(Mesh::ATTRIBUTE_POSITION)
-                        .unwrap()
-                        .as_float3()
-                        .unwrap();
-                    for face in points.as_chunks::<3>().0 {
-                        for i in 0..3 {
-                            let a = face[i].map(f32::to_bits);
-                            let b = face[(i + 1) % 3].map(f32::to_bits);
-                            if a != b && !edges.remove(&(b, a)) {
-                                assert!(
-                                    edges.insert((a, b)),
-                                    "duplicate edge at {lon}, {lat}, {zoom}: {face:?}"
-                                );
-                            }
+            }
+            let mut edges = HashSet::new();
+            for mesh in meshes.values() {
+                let points = mesh
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                for face in points.as_chunks::<3>().0 {
+                    for i in 0..3 {
+                        let a = face[i].map(f32::to_bits);
+                        let b = face[(i + 1) % 3].map(f32::to_bits);
+                        if a != b && !edges.remove(&(b, a)) {
+                            assert!(
+                                edges.insert((a, b)),
+                                "duplicate edge at {lon}, {lat}, {zoom}: {face:?}"
+                            );
                         }
                     }
                 }
-                // Only culled terrain may have an open boundary. Within the
-                // inner 300 km of the detail disk, copies must match exactly
-                // even after narrowing coordinates to the GPU representation.
-                assert!(!meshes.is_empty());
-                for (a, b) in edges {
-                    let distance = |bits: [u32; 3]| {
-                        Vec3::from_array(bits.map(f32::from_bits)).length() * RADIUS_M as f32
-                    };
-                    assert!(
-                        distance(a).min(distance(b)) > 300_000.,
-                        "crack at {lon}, {lat}, {zoom}"
-                    );
-                }
             }
+            // Only culled terrain may have an open boundary. Within the
+            // inner 300 km of the detail disk, copies must match exactly
+            // even after narrowing coordinates to the GPU representation.
+            assert!(!meshes.is_empty());
+            for (a, b) in edges {
+                let distance = |bits: [u32; 3]| {
+                    Vec3::from_array(bits.map(f32::from_bits)).length()
+                        * planet.body.radius_m as f32
+                };
+                assert!(
+                    distance(a).min(distance(b)) > 300_000.,
+                    "crack at {lon}, {lat}, {zoom}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lunar_lod_and_touchdown_follow_the_signed_mesh() {
+        use crate::moon::{BODY as MOON, Lola};
+        let planet = Planet::load::<Lola>(MOON);
+        let field = Lola::default();
+        for (lon, lat) in [(180., 0.), (0., 90.), (0., -90.), (-20.08, 9.62)] {
+            check_edges(&planet, &field, lon, lat);
+            let center = MOON.position_m(lon.to_radians(), lat.to_radians(), 0.);
+            let height = crate::landing::EYE_M;
+            let (mesh, actual) = landing_mesh(&planet, center, &field, height);
+            // 2 mm covers f32 rounding of offsets for signed multi-km relief.
+            let clearance = rendered_clearance(&mesh, actual, MOON.radius_m);
+            assert!(
+                (clearance - height).abs() < 0.002,
+                "{lon} {lat} {clearance}"
+            );
+            // The 46 m refinement floor can span a steep local slope.
+            let ground = actual.length() - MOON.radius_m - height;
+            assert!((ground - field.elevation(center, 0.).0).abs() < 46.);
         }
     }
 
@@ -463,10 +504,15 @@ mod tests {
         assert!(counts[0].abs_diff(counts[1]) < 10 && counts[2].abs_diff(counts[3]) < 10);
     }
 
-    fn landing_mesh(planet: &Planet, center: DVec3, field: &Stream, zoom: f64) -> (Mesh, DVec3) {
+    fn landing_mesh(
+        planet: &Planet,
+        center: DVec3,
+        field: &impl Terrain,
+        zoom: f64,
+    ) -> (Mesh, DVec3) {
         let mut cache = PatchCache::default();
         let frame = cache.update(planet, view_at(center, zoom), field);
-        let offset = super::super::render_position(cache.origin - frame.eye);
+        let offset = planet.body.render_position(cache.origin - frame.eye);
         let meshes = frame.changes.iter().filter_map(|(_, m)| m.as_ref());
         (relative_mesh(meshes, offset), frame.eye)
     }
@@ -520,17 +566,17 @@ mod tests {
                     meshes.remove(&id);
                 }
             }
-            let offset = super::super::render_position(cache.origin - frame.eye);
+            let offset = BODY.render_position(cache.origin - frame.eye);
             let mesh = relative_mesh(meshes.values(), offset);
             // A millimeter allows for f32 subtraction at a 1 km elevation.
-            assert!((rendered_clearance(&mesh, frame.eye) - height).abs() < 0.001);
+            assert!((rendered_clearance(&mesh, frame.eye, RADIUS_M) - height).abs() < 0.001);
             let ground = frame.eye.length() - RADIUS_M - height;
             assert!(ground > last_ground);
             last_ground = ground;
         }
     }
 
-    fn rendered_clearance(mesh: &Mesh, actual: DVec3) -> f64 {
+    fn rendered_clearance(mesh: &Mesh, actual: DVec3, radius_m: f64) -> f64 {
         let positions = mesh
             .attribute(Mesh::ATTRIBUTE_POSITION)
             .unwrap()
@@ -544,7 +590,7 @@ mod tests {
             .0
             .iter()
             .find_map(|face| {
-                let [a, b, c] = face.map(|p| Vec3::from_array(p).as_dvec3() * RADIUS_M);
+                let [a, b, c] = face.map(|p| Vec3::from_array(p).as_dvec3() * radius_m);
                 if [a.cross(b), b.cross(c), c.cross(a)]
                     .iter()
                     .any(|n| n.dot(ray) < 0.)
@@ -582,6 +628,7 @@ mod tests {
             let before = faces.len();
             let patch = detail::Detail {
                 field: &field,
+                radius_m: RADIUS_M,
                 center,
                 zoom,
             };
@@ -622,7 +669,7 @@ mod tests {
                 "{lon}, {lat} surface {}",
                 actual.length() - RADIUS_M - height
             );
-            assert!((rendered_clearance(&mesh, actual) - height).abs() < 0.001);
+            assert!((rendered_clearance(&mesh, actual, RADIUS_M) - height).abs() < 0.001);
         }
     }
 
@@ -646,7 +693,7 @@ mod tests {
             assert_eq!(field.status(p), source);
             let (mesh, actual) = landing_mesh(planet, p, &field, h);
             let interpolated = actual.length() - RADIUS_M - h;
-            let clearance = rendered_clearance(&mesh, actual);
+            let clearance = rendered_clearance(&mesh, actual, RADIUS_M);
             println!(
                 "{lon} {lat} {source} raster {measured:.2} mesh {interpolated:.2} clearance {clearance:.6}"
             );
@@ -678,7 +725,7 @@ mod tests {
                 &Stream::default(),
                 8.,
             );
-            let distance = rendered_clearance(&mesh, actual);
+            let distance = rendered_clearance(&mesh, actual, RADIUS_M);
             // Allow 5 cm for f32 rounding on the largest regional faces
             // whose corners can be more than 100 km from this ray.
             assert!(

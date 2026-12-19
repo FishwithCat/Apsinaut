@@ -2,6 +2,7 @@
 //! independent of the render origin, camera bearing and longitude wrapping.
 mod cog;
 use super::RADIUS_M;
+use crate::terrain::{OVERVIEW_M, smooth};
 use bevy::math::DVec3;
 use cog::{Source, Tile};
 use std::{
@@ -14,8 +15,6 @@ use std::{
 };
 
 const RADIUS: f64 = 132_000.;
-pub const OVERVIEW_M: f64 = 600_000.;
-pub const MAX_ZOOM_M: f64 = 650_000.;
 const REFRESH_M: f64 = 2500.;
 const NATIVE_M: f64 = 4000.;
 const FINE_RADIUS_M: f64 = 7_500.;
@@ -99,11 +98,6 @@ pub(crate) fn prepare(points: &[DVec3], download: bool) -> Result<(), String> {
         total - cached
     );
     Ok(())
-}
-
-pub fn smooth(a: f64, b: f64, value: f64) -> f64 {
-    let t = ((value - a) / (b - a)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }
 
 const WIDTH: usize = 5400;
@@ -385,7 +379,6 @@ pub(crate) struct Stream {
     blend: f64,
     pub revision: u64,
     pub waiting: bool,
-    pub ground_m: f64,
     last: Option<DVec3>,
     motion: DVec3,
     enabled: bool,

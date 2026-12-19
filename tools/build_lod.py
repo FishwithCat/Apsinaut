@@ -1,6 +1,9 @@
 """Build a view-independent sequence of reversible spherical edge collapses."""
 
+import struct
+
 import numpy as np
+from scipy.spatial import ConvexHull
 
 # The renderer uses at least this focal length in pixels. A split spans
 # the distance interval [f * error, f * error * MORPH] in meters.
@@ -80,3 +83,65 @@ def hierarchy(points, heights, faces, land, stop_faces=5000):
         faces = mapping[faces[~remove]]
         land = land[~remove]
     return np.vstack(result) if result else np.empty((0, 3))
+
+
+def directions(coords):
+    lon, lat = coords.T
+    return np.column_stack(
+        [np.cos(lat) * np.sin(lon), np.sin(lat), np.cos(lat) * np.cos(lon)]
+    )
+
+
+def angles(xyz):
+    x, y, z = xyz.T
+    return np.column_stack([np.arctan2(x, z), np.arctan2(y, np.hypot(x, z))])
+
+
+def boundary(tri):
+    edges = np.stack([tri, np.roll(tri, -1, axis=1)], axis=-1).reshape(-1, 2)
+    _, first, n = np.unique(
+        np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True
+    )
+    assert n.max() == 2
+    return edges[first[n == 1]]
+
+
+def triangulate(coords):
+    # Triangulate exactly the same angular samples as the runtime decodes.
+    coords = coords.astype("<f4").astype(float)
+    xyz = directions(coords)
+    faces = ConvexHull(xyz).simplices.copy()
+    a, b, c = xyz[faces].transpose(1, 0, 2)
+    inward = (np.cross(b - a, c - a) * a).sum(axis=1) < 0
+    faces[inward] = faces[inward, ::-1]
+    assert len(faces) == 2 * len(xyz) - 4 and not len(boundary(faces))
+    centers = angles(xyz[faces].sum(axis=1))
+    return coords, xyz, faces, centers
+
+
+def write_globe(
+    path,
+    radius_m,
+    coords,
+    xyz,
+    faces,
+    heights,
+    colors,
+    dry,
+    *,
+    min_focal_px=MIN_FOCAL_PX,
+):
+    assert min_focal_px >= MIN_FOCAL_PX
+    points = xyz * (radius_m + heights[:, None])
+    ops = hierarchy(points, heights, faces, dry)
+    print(len(xyz), "vertices,", len(faces), "faces,", len(ops), "collapses")
+    with path.open("wb") as f:
+        f.write(
+            struct.pack("<4s2I2f", b"LOD2", len(coords), len(ops), min_focal_px, MORPH)
+        )
+        for (lon, lat), h in zip(coords, heights):
+            f.write(struct.pack("<ffh", lon, lat, round(h)))
+        f.write(np.column_stack((colors, ~dry)).astype("u1").tobytes())
+        f.write(faces.astype("<u4").tobytes())
+        for src, dest, scale in ops:
+            f.write(struct.pack("<IIf", int(src), int(dest), scale))

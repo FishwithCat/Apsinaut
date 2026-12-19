@@ -7,17 +7,15 @@ use bevy::{
     shader::ShaderRef,
 };
 
-use crate::earth::{RADIUS_M, position_m, render_position};
-
-/// Globe coordinates use one Earth radius per render unit.
-pub const NEAR: f32 = (0.05 / RADIUS_M) as f32;
+use crate::body::Body;
 
 pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
+        let home = Orbit::home(app.world().resource::<Body>());
         app.add_plugins(MaterialPlugin::<Space>::default())
-            .init_resource::<Orbit>()
+            .insert_resource(home)
             .add_systems(Startup, setup)
             .add_systems(Update, navigate);
     }
@@ -25,6 +23,8 @@ impl Plugin for ViewPlugin {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct Space {
+    #[uniform(0)]
+    atmosphere: u32,
     #[storage(2, read_only)]
     lighting: Handle<bevy::render::storage::ShaderBuffer>,
 }
@@ -36,7 +36,7 @@ impl Material for Space {
 }
 
 /// Sub-camera longitude and latitude in radians. Zoom is measured in meters
-/// above sea level in orbit and above the local mesh near the ground.
+/// above the reference sphere in orbit and above the local mesh near the ground.
 #[derive(Resource)]
 pub struct Orbit {
     lon: f64,
@@ -44,43 +44,36 @@ pub struct Orbit {
     pub altitude_m: f64,
     pub heading: f32,
     pub tilt: f32,
-    /// Optional Earth-fixed camera orientation for prescribed camera paths.
+    /// Optional body-fixed camera orientation for prescribed camera paths.
     pub orientation: Option<Quat>,
 }
 
-impl Default for Orbit {
-    fn default() -> Self {
-        Self {
-            lon: 23_f64.to_radians(),
-            lat: 19_f64.to_radians(),
-            altitude_m: 14_800_000.0,
-            heading: 46_f32.to_radians(),
-            tilt: 82_f32.to_radians(),
-            orientation: None,
-        }
-    }
-}
-
 impl Orbit {
+    pub fn home(body: &Body) -> Self {
+        let [lon, lat, altitude] = body.home;
+        Self::from_degrees(lon, lat, altitude)
+    }
+
     pub(crate) fn from_degrees(lon: f64, lat: f64, altitude_m: f64) -> Self {
         Self {
             lon: lon.to_radians(),
             lat: lat.to_radians(),
             altitude_m,
-            ..default()
+            heading: 46_f32.to_radians(),
+            tilt: 82_f32.to_radians(),
+            orientation: None,
         }
     }
-
-    pub(crate) fn eye_m(&self) -> bevy::math::DVec3 {
-        position_m(self.lon, self.lat, self.altitude_m)
+    pub(crate) fn eye_m(&self, body: &Body) -> bevy::math::DVec3 {
+        body.position_m(self.lon, self.lat, self.altitude_m)
     }
 
-    pub fn subpoint_m(&self) -> bevy::math::DVec3 {
-        position_m(self.lon, self.lat, 0.)
+    pub fn subpoint_m(&self, body: &Body) -> bevy::math::DVec3 {
+        body.position_m(self.lon, self.lat, 0.)
     }
 
-    fn transform(&self) -> Transform {
-        let eye = render_position(self.eye_m());
+    fn transform(&self, body: &Body) -> Transform {
+        let eye = body.render_position(self.eye_m(body));
         if let Some(rotation) = self.orientation {
             return Transform::from_translation(eye).with_rotation(rotation);
         }
@@ -102,6 +95,7 @@ impl Orbit {
 }
 
 fn setup(
+    body: Res<Body>,
     lighting: Res<crate::lighting::Lighting>,
     mut commands: Commands,
     orbit: Res<Orbit>,
@@ -114,10 +108,10 @@ fn setup(
         DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
             fov: 42_f32.to_radians(),
-            near: NEAR,
+            near: (0.05 / body.radius_m) as f32,
             ..default()
         }),
-        orbit.transform(),
+        orbit.transform(&body),
     ));
     let sky = Sphere::new(100.0)
         .mesh()
@@ -128,12 +122,14 @@ fn setup(
     commands.spawn((
         Mesh3d(meshes.add(sky)),
         MeshMaterial3d(materials.add(Space {
+            atmosphere: u32::from(body.atmosphere),
             lighting: lighting.0.clone(),
         })),
     ));
 }
 
 pub fn navigate(
+    body: Res<Body>,
     mut orbit: ResMut<Orbit>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -142,7 +138,7 @@ pub fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
 ) {
     if mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
-        let speed = 0.001 * orbit.altitude_m / RADIUS_M;
+        let speed = 0.001 * orbit.altitude_m / body.radius_m;
         orbit.lon -= motion.delta.x as f64 * speed;
         orbit.lat = (orbit.lat + motion.delta.y as f64 * speed)
             .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
@@ -153,13 +149,17 @@ pub fn navigate(
             MouseScrollUnit::Pixel => 0.002,
         };
         let zoom = (-rate * scroll.delta.y as f64).exp();
-        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(crate::landing::EYE_M, 40_000_000.0);
+        // Leave room to frame larger bodies and stay inside the sky sphere.
+        let limit = (body.home[2] * 2.)
+            .max(40_000_000.)
+            .min(80. * body.radius_m);
+        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(crate::landing::EYE_M, limit);
     }
     if keys.just_pressed(KeyCode::KeyR) {
-        *orbit = Orbit::default();
+        *orbit = Orbit::home(&body);
     }
     if orbit.is_changed() {
-        **camera = orbit.transform();
+        **camera = orbit.transform(&body);
     }
 }
 
@@ -170,7 +170,9 @@ mod tests {
     #[test]
     fn drag_zoom_and_reset_without_a_renderer() {
         let mut app = App::new();
-        app.init_resource::<Orbit>()
+        let body = crate::earth::BODY;
+        app.insert_resource(body)
+            .insert_resource(Orbit::home(&body))
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseMotion>()
@@ -190,7 +192,7 @@ mod tests {
         app.update();
 
         let orbit = app.world().resource::<Orbit>();
-        assert!(orbit.lon < Orbit::default().lon && orbit.lat > Orbit::default().lat);
+        assert!(orbit.lon < Orbit::home(&body).lon && orbit.lat > Orbit::home(&body).lat);
         // Clamping and resetting assign exact constants, so no tolerance is needed.
         assert_eq!(orbit.altitude_m, crate::landing::EYE_M);
         app.world_mut()
@@ -199,7 +201,7 @@ mod tests {
         app.update();
         assert_eq!(
             *app.world().get::<Transform>(camera).unwrap(),
-            Orbit::default().transform()
+            Orbit::home(&body).transform(&body)
         );
     }
 }

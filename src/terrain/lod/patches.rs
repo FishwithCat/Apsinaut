@@ -1,7 +1,7 @@
 //! Each partition has stable face ownership. A face keeps its patch as its corners
 //! collapse, so the same source face is never drawn by two patches.
-use super::{Collapse, Face, Planet, RADIUS_M, Site, Stream, detail, relief_weight};
-use crate::earth::dem::{MAX_ZOOM_M, OVERVIEW_M};
+use super::{Collapse, Face, Planet, Site, Terrain, detail, relief_weight};
+use crate::terrain::{MAX_ZOOM_M, OVERVIEW_M};
 use bevy::{math::DVec3, prelude::*};
 use std::collections::BTreeMap;
 
@@ -67,7 +67,7 @@ pub(super) fn partition(
         .collect()
 }
 
-/// SI meters in Earth-fixed axes. The subpoint is at sea level. The cone
+/// SI meters in body-fixed axes. The subpoint lies on the reference sphere. The cone
 /// encloses the entire perspective frustum including its corners.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct View {
@@ -79,8 +79,8 @@ pub(crate) struct View {
 }
 
 impl View {
-    fn visible(self, patch: &Patch) -> bool {
-        let up = self.center / RADIUS_M;
+    fn visible(self, patch: &Patch, radius_m: f64) -> bool {
+        let up = self.center / radius_m;
         let delta = patch.center - self.center;
         // Always retain the terrain under the observer for ground contact.
         if delta.length_squared() <= patch.radius.powi(2) {
@@ -88,9 +88,9 @@ impl View {
         }
         // Tangents from the eye and from a mountain peak to an inner
         // sphere. Allow for depressed land, mesh chords and lifted summits.
-        let inner = RADIUS_M - 15_000.;
+        let inner = radius_m - 15_000.;
         let tangent = |r: f64| (r * r - inner * inner).sqrt();
-        let reach = tangent(RADIUS_M + self.zoom + 10_000.) + tangent(RADIUS_M + 15_000.);
+        let reach = tangent(radius_m + self.zoom + 10_000.) + tangent(radius_m + 15_000.);
         let v = delta - up * self.zoom;
         let radius = patch.radius + 10_000.;
         if v.length_squared() > (reach + radius).powi(2) {
@@ -137,7 +137,8 @@ impl PatchCache {
     /// Mesh positions use one shared origin. A zoom changes the eye offset
     /// uniform without changing any cached vertex. Rebase all resident
     /// patches together to keep shared edges bit-identical.
-    pub fn update(&mut self, planet: &Planet, view: View, field: &Stream) -> Frame {
+    pub fn update<T: Terrain>(&mut self, planet: &Planet, view: View, field: &T) -> Frame {
+        let radius_m = planet.body.radius_m;
         // Coalesce distant draws. The partition only changes ownership,
         // never selection, geometry or the shared vertex origin.
         let patches = if view.zoom < MAX_ZOOM_M {
@@ -153,7 +154,7 @@ impl PatchCache {
         }
         self.resident.resize_with(patches.len(), || None);
         self.remap.resize(planet.sites.len(), usize::MAX);
-        let anchored = field.enabled() && view.zoom <= detail::MIN_ZOOM_M;
+        let anchored = field.revision().is_some() && view.zoom <= detail::MIN_ZOOM_M;
         let rebase_distance = if anchored {
             LOCAL_RADIUS_M
         } else {
@@ -163,7 +164,7 @@ impl PatchCache {
         if rebase {
             self.origin = view.center;
         }
-        let up = view.center / RADIUS_M;
+        let up = view.center / radius_m;
         let nominal = view.center + up * view.zoom;
         // Below the sampling floor a 128 m move stays well inside the
         // full-resolution disk (46 / 0.08 = 575 m). Anchor *all* patches
@@ -174,13 +175,13 @@ impl PatchCache {
         } else {
             (view.center, view.zoom)
         };
-        let selection_eye = center + center / RADIUS_M * zoom;
+        let selection_eye = center + center / radius_m * zoom;
         let (selection, sites) = planet.surface(selection_eye, view.focal_px, zoom);
         let mut ground = None;
         let mut touched = Vec::new();
         for (id, patch) in patches.iter().enumerate() {
             let slot = &mut self.resident[id];
-            if !view.visible(patch) {
+            if !view.visible(patch, radius_m) {
                 if slot.take().is_some() {
                     changes.push((id, None));
                 }
@@ -213,11 +214,10 @@ impl PatchCache {
                 continue;
             }
             let near = patch.center.distance(center) <= patch.radius + OVERVIEW_M;
-            input.detail = (near && field.enabled() && zoom < MAX_ZOOM_M).then_some((
-                center,
-                zoom,
-                field.revision,
-            ));
+            input.detail = field
+                .revision()
+                .filter(|_| near && zoom < MAX_ZOOM_M)
+                .map(|revision| (center, zoom, revision));
             if let Some(resident) = slot
                 && !rebase
                 && resident.input == *input
@@ -225,9 +225,9 @@ impl PatchCache {
                 // A lateral move can cross a slope or a patch boundary.
                 if resident.sampled_at != view.center {
                     resident.ground = if let Some((sites, triangles)) = &resident.refined {
-                        detail::contact(sites, triangles, up)
+                        detail::contact(sites, triangles, up, radius_m)
                     } else if near && input.detail.is_none() {
-                        detail::contact(&input.sites, &input.triangles, up)
+                        detail::contact(&input.sites, &input.triangles, up, radius_m)
                     } else {
                         None
                     };
@@ -240,12 +240,12 @@ impl PatchCache {
                          triangles: &[detail::Triangle],
                          influence: &[detail::Influence]| {
                 let contact = if near {
-                    detail::contact(vertices, triangles, up)
+                    detail::contact(vertices, triangles, up, radius_m)
                 } else {
                     None
                 };
                 (
-                    planet.emit(self.origin, vertices, triangles, influence),
+                    planet.emit::<T>(self.origin, vertices, triangles, influence),
                     contact,
                 )
             };
@@ -254,6 +254,7 @@ impl PatchCache {
                 let mut vertices = input.sites.clone();
                 let (triangles, influence) = detail::Detail {
                     field,
+                    radius_m,
                     center,
                     zoom,
                 }
