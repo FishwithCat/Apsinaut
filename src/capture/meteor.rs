@@ -84,11 +84,26 @@ impl Detection {
 fn write_curve(entry: &Timeline, directory: &Path) {
     let mut curve = BufWriter::new(File::create(directory.join("light.csv")).unwrap());
     writeln!(curve, "elapsed_s,height_m,temperature_k,radius_m,efficiency,optical_proxy_w,optical_energy_j,surface_w,head_w,wake_w,{FLOW_COLUMNS}").unwrap();
+    let mut wake = BufWriter::new(File::create(directory.join("wake.csv")).unwrap());
+    writeln!(
+        wake,
+        "elapsed_s,airspeed_m_s,mass_loss_rate_kg_s,optical_proxy_w,display_length_m"
+    )
+    .unwrap();
     let mut gas = Detection::default();
     let mut surface = Detection::default();
     for t in entry.sample_times() {
         let p = entry.point(t);
         let light = Emission::new(p, 1.);
+        writeln!(
+            wake,
+            "{t},{},{},{},{}",
+            p.air_relative_velocity_m_s.length(),
+            p.mass_loss_rate_kg_s,
+            p.light.optical_proxy_w,
+            WakeLight::display_length_m(entry, p)
+        )
+        .unwrap();
         write!(
             curve,
             "{t},{},{},{},{},{},{},{},{},{},",
@@ -108,6 +123,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
         surface.sample(t, light.surface_w);
     }
     curve.flush().unwrap();
+    wake.flush().unwrap();
     let mut summary = File::create(directory.join("cooling.csv")).unwrap();
     let (depth, conductivity) = if entry.model == ThermalModel::TwoTemperature {
         (SHELL_DEPTH_M, CONDUCTIVITY_W_M_K)
@@ -208,6 +224,32 @@ pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
                         linear: false,
                     });
                 }
+            }
+        }
+    }
+    // Capture the step into ablation and the subsequent growth without
+    // tying the comparison to either thermal model's ignition time.
+    if let Some(t) = entry
+        .sample_times()
+        .find(|&t| entry.point(t).mass_loss_rate_kg_s > 0.)
+    {
+        for (name, offset) in [
+            ("onset-before", -1. / 128.),
+            ("onset-after", 1. / 128.),
+            ("growth", 0.4),
+        ] {
+            let time = t + offset;
+            if !(start..=end).contains(&time) {
+                continue;
+            }
+            for (suffix, layer) in [("", Layer::Combined), ("-wake", Layer::Wake)] {
+                frames.push(Shot {
+                    name: format!("{name}{suffix}"),
+                    time,
+                    studio: true,
+                    view: MeteorView { layer, ..default() },
+                    linear: false,
+                });
             }
         }
     }

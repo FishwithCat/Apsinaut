@@ -1,6 +1,7 @@
 //! Display-only deposits along accepted flight segments. Reconstruct just
 //! the active window, even on a large jump or a live checkpoint rewind.
 mod mesh;
+mod profile;
 
 use super::{
     DisplayPoint, Layer, MeteorView,
@@ -162,6 +163,11 @@ pub struct WakeLight {
 }
 
 impl WakeLight {
+    /// Artistic extent from the trailing pole, before occlusion and exposure.
+    pub fn display_length_m(entry: &Timeline, head: DisplayPoint) -> f64 {
+        profile::Profile::sample(entry, head).length_m
+    }
+
     pub fn sample(entry: &Timeline, now_s: f64) -> Self {
         let mut light = Self::default();
         for p in history(entry, now_s) {
@@ -198,7 +204,7 @@ pub(super) fn draw(
     let eye = orbit.observer_m(&BODY, &surface);
     if wake.last != Some((t, eye)) {
         let parcels = history(entry, t);
-        let Some(mesh) = mesh::build(&parcels, p, eye) else {
+        let Some(mesh) = mesh::build(&parcels, p, eye, profile::Profile::sample(entry, p)) else {
             *visibility = Visibility::Hidden;
             return;
         };
@@ -269,7 +275,9 @@ mod tests {
 
     #[test]
     fn live_clock_rates_reproduce_recorded_parcels() {
-        let expected = history(&Timeline::new(false, ThermalModel::Ablation), PEAK_S);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
+        let expected = history(&replay, PEAK_S);
+        let profile = profile::Profile::sample(&replay, replay.point(PEAK_S));
         let mut app = App::new();
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
@@ -291,6 +299,7 @@ mod tests {
             let fraction = (PEAK_S - live.time(0.)) / tick_s;
             assert_eq!(live.time(fraction), PEAK_S);
             assert_eq!(history(live, live.time(fraction)), expected);
+            assert_eq!(profile::Profile::sample(live, live.point(PEAK_S)), profile);
         }
     }
 

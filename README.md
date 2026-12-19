@@ -282,9 +282,13 @@ tracking range. Speed and density control visibility through synthetic
 thresholds.
 
 The [wake](doc/METEOR_REALISM_PLAN.md#phase-7-wake-model) rebuilds the
-last 16 ms of gas and cooling grains from the flight history. Compare
-`optical-wake.png`, `optical-wide-wake.png` and `optical-trail-wake.png`
-to see the same instant at 1×, 10× and 50× range. In `light.csv`, `wake_w`
+last 16 ms of gas and cooling grains from the flight history. Optical
+power, mass loss rate and airspeed set the [display length](doc/METEOR_REALISM_PLAN.md#wake-length)
+in meters behind the trailing pole. See `wake.csv` and compare
+`onset-before.png`, `onset-after.png` and `growth.png` as ablation starts.
+At peak brightness, `optical-wake.png`, `optical-wide-wake.png` and
+`optical-trail-wake.png` show the same instant at 1×, 10× and 50× range.
+In `light.csv`, `wake_w`
 is power deposited into the wake and `wake_emitted_w` tracks its release.
 
 `peak` still marks maximum dynamic pressure. `optical` marks maximum gas

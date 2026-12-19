@@ -27,6 +27,22 @@ fn capture(folder: &str, options: &[&str]) -> PathBuf {
 #[ignore = "requires a graphics adapter with Bevy render support"]
 fn two_temperature_surface_fades_in_shadow() {
     let dir = capture("meteor-two-temperature", &["--two-temperature"]);
+    // In this side view the tip moves left. Ignore the faintest 12 red
+    // codes and allow half a rock radius of motion over the ignition step.
+    let leftmost = |name: &str| {
+        image::open(dir.join(format!("{name}-wake.png")))
+            .unwrap()
+            .to_rgb8()
+            .enumerate_pixels()
+            .filter_map(|(x, _, p)| (p[0] > 12).then_some(x))
+            .min()
+            .unwrap()
+    };
+    let before = leftmost("onset-before");
+    let after = leftmost("onset-after");
+    assert!(before > 640 && before.abs_diff(after) < 16);
+    // After 0.4 s the plume has grown by more than one projected diameter.
+    assert!(leftmost("growth") + 65 < after);
     let center_red = |name: &str| {
         image::open(dir.join(format!("{name}.png")))
             .unwrap()
@@ -170,12 +186,17 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     let column = |im: &image::RgbImage, x| (0..800).map(|y| im.get_pixel(x, y)[0]).max().unwrap();
     assert!((300..710).all(|x| column(&wake, x) > 180));
     assert!((260..640).all(|x| column(&wide, x) > 80));
-    // At 50x range the entire tail fits. Require a dim tip, continuous
-    // falloff through the first step boundary and a dark background.
+    // At 50x range the old 16 ms tail reached x=400. The new tip
+    // ends inside 200 m and fades through a dim, broken fringe.
+    assert!((300..420).all(|x| column(&trail, x) == 0));
+    let fringe = (450..520).map(|x| column(&trail, x)).max().unwrap();
+    assert!((5..60).contains(&fringe));
+    // A separate wisp beyond the gap must clear quantization noise.
+    let wisp = (470..500).map(|x| column(&trail, x)).max().unwrap();
+    let gap = (500..515).map(|x| column(&trail, x)).min().unwrap();
+    assert!(wisp > gap + 3);
+    assert!(column(&trail, 550) > 60 && column(&trail, 600) > 120);
     // Allow 12 codes per pixel for subpixel sampling and grain highlights.
-    assert_eq!(column(&trail, 300), 0);
-    assert!((1..12).contains(&column(&trail, 400)));
-    assert!(column(&trail, 500) > 25 && column(&trail, 600) > 120);
     for x in 350..625 {
         assert!(column(&trail, x).abs_diff(column(&trail, x + 1)) < 12);
     }

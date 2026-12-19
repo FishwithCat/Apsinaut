@@ -52,13 +52,33 @@ underlying model before these effects.
   rock radii behind the pole and shortens as the body slows. A view-angle
   weight brightens the limbs while preserving the opaque rock at center.
   These ratios describe the mesh and have no observational calibration.
-  The pattern follows
-  simulation time. Below 9 km/s the older sections begin to separate.
+  The [tip](#wake-length) breaks into wisps that move with simulation time.
   Grains form pointed streaks along their own velocities.
 - Between 120 and 300 rock radii from the center, the shells and grains
   crossfade linearly to the Phase 7 disks with a warm tint. This limits
   gaps in the distant trail. The two representations share deposit history
   and decay, but their projected intensity depends on viewing angle.
+
+### Wake length
+
+The [display profile](../src/meteor/wake/profile.rs) measures distance
+from the trailing pole along the axis opposite air-relative motion.
+Drag alone produces a short glow. Ablation adds a plume proportional
+to the square root of optical power times mass loss rate. Airspeed
+scales both terms. The renderer averages `ln(1 + length_m)` over the
+preceding 0.5 s and converts back to meters. A shorter 125 ms average
+softens sudden increases in brightness and grain emission. Both windows
+use simulated time so a seek reproduces the same plume.
+
+For the synthetic 1 m body the display limit is the smaller of 200 m
+and 75% of the distance traveled at the current airspeed in 16 ms.
+The [parcel history](#phase-7-wake-model) and deposited energy are unchanged.
+The shells taper from 32% of the display length and fade from 46%.
+The copper edge ends at 84%, the amber mantle at 93% and the gold
+core at 100%. Short wakes interpolate between gas sections to resolve
+the gaps. The distant disks shrink and dim along the same path.
+`wake.csv` records the inputs and `display_length_m` before exposure
+and occlusion. Dim wisps can vanish from view sooner.
 
 ### Amber verification
 
@@ -99,6 +119,26 @@ still joined the separated streaks. Both thermal models retained identical
 light CSVs, isolated rock and shock images, and 10× and 50× wake images.
 The separate landing check at 1.035° E, 0° N showed open water at 400 km
 and 10 km and a clear horizon at 1.8 m with no meteor geometry.
+
+### Wake length verification
+
+At the same side pose, compare `onset-before.png` and `onset-after.png`
+one physics step either side of the first positive mass loss sample.
+`growth.png` follows 0.4 s after that sample. Each has a `-wake` pass.
+The two-temperature display length grew from 0.566 m to 0.624 m over
+the two steps and reached about 4.2 m in the growth shot. The uniform
+model already had a stronger glow and grew from 5.81 m to 6.51 m over
+the two steps. Both plumes reached the 200 m cap at optical peak.
+At 9 s they measured 4.04 m and 3.48 m respectively. Both wake passes
+were dark by 12 s.
+
+The first close view smeared the gaps between adjacent facets. Sampling
+emission at each facet's axial midpoint left a detached, narrowing wisp
+in the growth shot. At 50× range the uniform `optical-trail-wake.png`
+retained a continuous core with a dim wisp beyond a gap. Both models
+reproduced the previous `light.csv` byte for byte. The sea-level landing
+images at 1.035° E, 0° N also matched the wake root check byte for byte,
+including orbit, approach and touchdown.
 
 ## Baseline and evidence
 

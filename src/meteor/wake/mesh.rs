@@ -1,7 +1,10 @@
 //! Three nested faceted shells close to the camera. Crossfade to sampled
 //! disks as the core approaches a pixel. All geometry uses Earth-fixed meters
 //! until the final subtraction of the camera origin.
-use super::{DisplayPoint, Kind, Parcel};
+use super::{
+    DisplayPoint, Kind, Parcel,
+    profile::{Profile, tip},
+};
 use crate::earth::{BODY, RADIUS_M};
 use bevy::{
     math::DVec3,
@@ -54,7 +57,7 @@ impl Geometry {
         }
     }
 
-    fn disk(&mut self, p: &Parcel, age_s: f64, gain: f64) {
+    fn disk(&mut self, p: &Parcel, age_s: f64, gain: f64, taper: f64) {
         const UNIT_W_M2: f64 = 8e6;
         let center = BODY.render_position(p.center_m(age_s) - self.eye_m);
         let (radius_m, tint) = match p.kind {
@@ -70,7 +73,7 @@ impl Geometry {
         let i = self.positions.len() as u32;
         self.positions.extend([center.to_array(); 4]);
         self.colors
-            .extend([rgb.extend((radius_m / RADIUS_M) as f32).to_array(); 4]);
+            .extend([rgb.extend((taper * radius_m / RADIUS_M) as f32).to_array(); 4]);
         self.uv.extend([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]);
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
@@ -166,12 +169,11 @@ fn root(
     axis: DVec3,
     layer: usize,
     rgb: DVec3,
+    neck_m: f64,
 ) -> Ring {
     let (right, up) = axis.any_orthonormal_pair();
     let eye = (geometry.eye_m - head.position_m).normalize_or_zero();
-    // Keep the neck upstream of the next age bin as the rock slows down.
-    let pitch = head.air_relative_velocity_m_s.length() * INTERVAL_S / head.radius_m;
-    let neck = 1. + (0.65 * pitch).min(1.3);
+    let neck = 1. + neck_m / head.radius_m;
     let distances = [-0.36, 0.35, 1., neck];
     let ring_at = |row: usize| {
         let seed = layer * 637 + row * 53;
@@ -206,11 +208,14 @@ fn root(
     old
 }
 
-fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f64) {
-    let axis = head
-        .air_relative_velocity_m_s
-        .try_normalize()
-        .unwrap_or(DVec3::X);
+fn shells(
+    geometry: &mut Geometry,
+    gas: &[&Parcel],
+    head: DisplayPoint,
+    axis: DVec3,
+    gain: f64,
+    length_m: f64,
+) {
     let (right, up) = axis.any_orthonormal_pair();
     let sections = sections(gas, head.elapsed_s);
     // Wait for the second section before joining the root to the history.
@@ -223,10 +228,16 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
     geometry.colors.reserve(vertices);
     geometry.uv.reserve(vertices);
     geometry.indices.reserve(2 * vertices);
-    // Dissolve the older bands into separated streaks as the body slows.
+    // Resample short wakes along the same path so the tip still spans
+    // multiple rings when a single 100 µs interval exceeds the visible length.
     let speed = head.air_relative_velocity_m_s.length();
-    let breakup = ((9_000. - speed) / 5_000.).clamp(0., 1.);
     let pitch_m = INTERVAL_S * speed;
+    let pole = head.position_m - axis * head.radius_m;
+    let neck_m = (0.65 * pitch_m)
+        .min(1.3 * head.radius_m)
+        .min(0.2 * length_m);
+    let step = (length_m / (32. * pitch_m)).min(1.);
+    let variation = step.sqrt().max(0.35);
     // Narrow gold core, bright amber mantle and a translucent copper edge.
     for (layer, (width, tint)) in [
         (0.25, DVec3::new(3.25, 1.33, 0.33)),
@@ -237,9 +248,28 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
     .enumerate()
     {
         let mut last = sections[0].signal;
-        let mut old = root(geometry, head, axis, layer, tint * (gain * last));
-        for section in &sections[1..] {
-            let n = section.bin;
+        let mut old = root(geometry, head, axis, layer, tint * (gain * last), neck_m);
+        let layer_end = [1., 0.93, 0.84][layer];
+        let mut previous_x = neck_m / length_m;
+        for n in 1..=sections.len() {
+            let index = n as f64 * step;
+            let hi = index.ceil() as usize;
+            let Some(b) = sections.get(hi) else { break };
+            let a = &sections[hi - 1];
+            let f = index - (hi - 1) as f64;
+            let start = if a.bin == 0 {
+                pole - axis * neck_m
+            } else {
+                a.center_m
+            };
+            let center = start.lerp(b.center_m, f);
+            let x = (pole - center).dot(axis) / length_m;
+            let edge = (previous_x + x) * 0.5;
+            let (taper, _) = tip(x, head.elapsed_s, layer_end);
+            // Sample emission at the facet midpoint to preserve narrow gaps.
+            let (_, fade) = tip(edge, head.elapsed_s, layer_end);
+            let radius = (a.radius_m + f * (b.radius_m - a.radius_m)) * taper;
+            let signal = a.signal + f * (b.signal - a.signal);
             let seed = layer * 637 + n * 33;
             let ring: Ring = std::array::from_fn(|j| {
                 let i = seed + j;
@@ -248,23 +278,41 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
                     * (j as f64 + 0.48 * (n % 2) as f64 + 0.173 * layer as f64 + 0.19 * noise(i))
                     / SIDES as f64;
                 let (sin, cos) = angle.sin_cos();
-                let spread = width * (0.76 + 0.46 * noise(i + 245) + 0.12 * phase.sin());
+                // Short wakes pack more rings per meter. Keep the facets
+                // from folding into a stack of spikes at ignition.
+                let jitter = -0.24 + 0.46 * noise(i + 245) + 0.12 * phase.sin();
+                let spread = width * (1. + variation * jitter);
                 let radial = (sin * right + cos * up) * spread;
-                let offset = 0.78 * (noise(i + 72) - 0.5) * section.radius_m.min(0.6 * pitch_m);
-                section.center_m + section.radius_m * radial + offset * axis
+                let offset = 0.78 * (noise(i + 72) - 0.5) * radius.min(0.6 * pitch_m * step);
+                center + radius * radial + offset * axis
             });
-            let ripples = (0.67 * n as f64 - 9. * head.elapsed_s).sin();
-            let gaps = (0.65 + ripples).clamp(0., 1.);
-            let fade = 1. - breakup * (n as f64 / 10.).min(1.) * gaps;
-            let rgb = tint * (gain * fade * 0.5 * (last + section.signal));
-            geometry.band(old, ring, seed, |_| rgb);
+            geometry.band(old, ring, seed, |j| {
+                // Let individual facets dissolve at slightly different distances.
+                let scatter = ((edge - 0.45) * 2.).clamp(0., 1.);
+                let fleck = 1. - scatter * noise(seed + j + 83);
+                tint * (gain * fade * fleck * 0.5 * (last + signal))
+            });
+            if x >= layer_end {
+                break;
+            }
+            previous_x = x;
             old = ring;
-            last = section.signal;
+            last = signal;
         }
     }
 }
 
-pub(super) fn build(parcels: &[Parcel], head: DisplayPoint, eye_m: DVec3) -> Option<Mesh> {
+pub(super) fn build(
+    parcels: &[Parcel],
+    head: DisplayPoint,
+    eye_m: DVec3,
+    profile: Profile,
+) -> Option<Mesh> {
+    let axis = head.air_relative_velocity_m_s.try_normalize()?;
+    let pole = head.position_m - axis * head.radius_m;
+    if profile.length_m <= 0. || profile.gain <= 0. {
+        return None;
+    }
     let range_r = eye_m.distance(head.position_m) / head.radius_m;
     let far = ((range_r - 120.) / 180.).clamp(0., 1.);
     let disks = if far > 0. { parcels.len() } else { 0 };
@@ -278,18 +326,41 @@ pub(super) fn build(parcels: &[Parcel], head: DisplayPoint, eye_m: DVec3) -> Opt
     let mut gas = Vec::with_capacity(if far < 1. { parcels.len() } else { 0 });
     for p in parcels.iter().rev() {
         let age_s = head.elapsed_s - p.birth_s;
-        if far > 0. {
-            geometry.disk(p, age_s, far);
-        }
-        if far < 1. {
-            match p.kind {
-                Kind::Gas => gas.push(p),
-                Kind::Grain => geometry.grain(p, age_s, 1. - far),
+        if far < 1. && p.kind == Kind::Gas {
+            gas.push(p);
+            if far == 0. {
+                continue;
             }
+        }
+        let distance = (pole - p.center_m(age_s)).dot(axis).max(0.);
+        let x = distance / profile.length_m;
+        if x >= 1. {
+            continue;
+        }
+        let (taper, fade) = tip(x, head.elapsed_s, 1.);
+        let gain = profile.gain
+            * fade
+            * if p.kind == Kind::Grain {
+                profile.grain_gain
+            } else {
+                1.
+            };
+        if far > 0. {
+            geometry.disk(p, age_s, far * gain, taper);
+        }
+        if far < 1. && p.kind == Kind::Grain {
+            geometry.grain(p, age_s, (1. - far) * gain);
         }
     }
     if !gas.is_empty() {
-        shells(&mut geometry, &gas, head, 1. - far);
+        shells(
+            &mut geometry,
+            &gas,
+            head,
+            axis,
+            (1. - far) * profile.gain,
+            profile.length_m,
+        );
     }
     (!geometry.indices.is_empty()).then(|| geometry.finish())
 }
@@ -332,7 +403,7 @@ mod tests {
         let parcels = history(&entry, head.elapsed_s);
         let colors = |range_r: f64| {
             let eye = head.position_m - DVec3::Y * (range_r * head.radius_m);
-            let mesh = build(&parcels, head, eye).unwrap();
+            let mesh = build(&parcels, head, eye, Profile::sample(&entry, head)).unwrap();
             let VertexAttributeValues::Float32x4(rgb) =
                 mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
             else {
