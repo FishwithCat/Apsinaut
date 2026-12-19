@@ -109,6 +109,20 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     assert!(red > 210 && green > 160 && green.saturating_sub(blue) > 40);
     assert!(rim[0].saturating_sub(rim[1]) > 50 && green.saturating_sub(rim[1]) > 50);
     assert!(rock.get_pixel(765, 489)[0].saturating_sub(rock.get_pixel(737, 461)[0]) > 50);
+    // Sample across the projected wake at the trailing pole, neck and
+    // expanding tail. Exclude the faint fringe below 40 red codes. Allow
+    // for several pixels of faceting but require a visible 10 px pinch.
+    let width = |distance: f64| {
+        (-50..=50)
+            .filter(|&i| {
+                let x = 751. - 0.693 * distance + 0.721 * f64::from(i);
+                let y = 475. - 0.721 * distance - 0.693 * f64::from(i);
+                wake.get_pixel(x.round() as u32, y.round() as u32)[0] > 40
+            })
+            .count()
+    };
+    let neck = width(80.);
+    assert!(width(32.) >= neck + 10 && width(160.) >= neck + 10);
     assert_eq!(center(&wake), [0; 3]);
     assert!(center(&gas)[0] > 0 && center(&gas)[0] < center(&rock)[0]);
     assert!(center(&optical)[0] > center(&rock)[0]);

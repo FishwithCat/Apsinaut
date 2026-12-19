@@ -43,7 +43,16 @@ underlying model before these effects.
   100 µs intervals. Each section uses the duration-weighted center and
   expanding radius. Its brightness uses the power per 100 µs of release
   divided by radius squared and a 50 MW/m² display scale. Three seven-sided
-  shells form a gold core, amber mantle and copper edge. The pattern follows
+  shells form a gold core, amber mantle and copper edge. The youngest
+  interval spans several rock radii at peak speed. Four cross sections
+  resolve the turn from the shock flanks around the shoulders to the
+  trailing pole and a short neck. At the pole their nominal radii are
+  0.49, 0.93 and 1.34 rock radii. They contract to 0.31, 0.61 and 0.90
+  before rejoining the expanding history. The neck extends at most 1.3
+  rock radii behind the pole and shortens as the body slows. A view-angle
+  weight brightens the limbs while preserving the opaque rock at center.
+  These ratios describe the mesh and have no observational calibration.
+  The pattern follows
   simulation time. Below 9 km/s the older sections begin to separate.
   Grains form pointed streaks along their own velocities.
 - Between 120 and 300 rock radii from the center, the shells and grains
@@ -70,7 +79,7 @@ were 131 and 239, compared with 237 at both pixels before flat shading.
 The first faceted pass made the near flank as bright as the underlying
 rock at the side-view center. After adjusting the falloff their red codes
 were 114 and 153. Isolated rock and wake peak images matched the previous
-amber version byte for byte in both thermal models.
+amber version byte for byte in both thermal models at that milestone.
 
 The first pass dimmed the uniform remnant too much as the shock vanished.
 Blending out the directional shading restored the late studio red code
@@ -78,6 +87,18 @@ to 168. Compressing grain highlights removed the clipped pixels in the
 uniform side view at optical peak. The separate sea-level landing camera
 at 1.035° E, 0° N reproduced the original images at 400 km, 10 km and
 1.8 m byte for byte.
+
+### Wake root verification
+
+At the two-temperature optical peak, sample perpendicular to the projected
+path in `optical-wake.png`. Count pixels above 40 red sRGB codes on black.
+At 30 px behind the center, the wake widened from 42 to 84 px around a
+56 px rock. It narrowed to 57 px at 80 px downstream and expanded to
+79 px at 160 px. The center remained occluded. At 9 s the faint root
+still joined the separated streaks. Both thermal models retained identical
+light CSVs, isolated rock and shock images, and 10× and 50× wake images.
+The separate landing check at 1.035° E, 0° N showed open water at 400 km
+and 10 km and a clear horizon at 1.8 m with no meteor geometry.
 
 ## Baseline and evidence
 

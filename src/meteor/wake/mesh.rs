@@ -35,6 +35,25 @@ impl Geometry {
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 1]);
     }
 
+    fn band(&mut self, old: Ring, ring: Ring, seed: usize, color: impl Fn(usize) -> DVec3) {
+        for j in 0..SIDES {
+            let k = (j + 1) % SIDES;
+            let rgb = color(j);
+            self.triangle(
+                old[j],
+                old[k],
+                ring[k],
+                rgb * (0.19 + noise(seed + j) * 0.72),
+            );
+            self.triangle(
+                old[j],
+                ring[k],
+                ring[j],
+                rgb * (0.13 + noise(seed + j + 11) * 0.90),
+            );
+        }
+    }
+
     fn disk(&mut self, p: &Parcel, age_s: f64, gain: f64) {
         const UNIT_W_M2: f64 = 8e6;
         let center = BODY.render_position(p.center_m(age_s) - self.eye_m);
@@ -131,6 +150,62 @@ fn noise(i: usize) -> f64 {
     f64::from(hash ^ hash.rotate_left(13)) / f64::from(u32::MAX)
 }
 
+// At peak speed one age interval spans several rock radii. Resolve the
+// turn around the shoulders in body units before joining the sampled wake.
+// Rows run downstream, columns are the gold, amber and copper radii.
+const PROFILE: [[f64; 3]; 4] = [
+    [0.36, 1.12, 1.38], // near the shock flanks
+    [0.46, 1.08, 1.48], // shoulders
+    [0.49, 0.93, 1.34], // trailing pole
+    [0.31, 0.61, 0.90], // neck
+];
+
+fn root(
+    geometry: &mut Geometry,
+    head: DisplayPoint,
+    axis: DVec3,
+    layer: usize,
+    rgb: DVec3,
+) -> Ring {
+    let (right, up) = axis.any_orthonormal_pair();
+    let eye = (geometry.eye_m - head.position_m).normalize_or_zero();
+    // Keep the neck upstream of the next age bin as the rock slows down.
+    let pitch = head.air_relative_velocity_m_s.length() * INTERVAL_S / head.radius_m;
+    let neck = 1. + (0.65 * pitch).min(1.3);
+    let distances = [-0.36, 0.35, 1., neck];
+    let ring_at = |row: usize| {
+        let seed = layer * 637 + row * 53;
+        let center = head.position_m - axis * (distances[row] * head.radius_m);
+        let ring: Ring = std::array::from_fn(|j| {
+            let angle = std::f64::consts::TAU
+                * (j as f64 + 0.173 * layer as f64 + 0.23 * (row % 2) as f64)
+                / SIDES as f64;
+            let (sin, cos) = angle.sin_cos();
+            let radius = PROFILE[row][layer] * (0.96 + 0.08 * noise(seed + j));
+            center + head.radius_m * radius * (sin * right + cos * up)
+        });
+        (ring, center, seed)
+    };
+    let mut old = ring_at(0).0;
+    for row in 1..PROFILE.len() {
+        let (ring, center, seed) = ring_at(row);
+        geometry.band(old, ring, seed, |j| {
+            // Thin flank emission is strongest along the limb. Leave
+            // the face of the rock visible through the near side.
+            let radial = (ring[j] + ring[(j + 1) % SIDES] - 2. * center).normalize();
+            let limb = (1. - 1.35 * radial.dot(eye).abs()).max(0.);
+            let strength = match row {
+                1 => limb * [0., 0.23, 0.55][layer],
+                2 => [1., 0.27 + 0.62 * limb, 0.46 + 0.54 * limb][layer],
+                _ => 1.,
+            };
+            rgb * strength
+        });
+        old = ring;
+    }
+    old
+}
+
 fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f64) {
     let axis = head
         .air_relative_velocity_m_s
@@ -138,8 +213,12 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
         .unwrap_or(DVec3::X);
     let (right, up) = axis.any_orthonormal_pair();
     let sections = sections(gas, head.elapsed_s);
+    // Wait for the second section before joining the root to the history.
+    if sections.len() < 2 {
+        return;
+    }
     // Three shells, two triangles per side and both windings per face.
-    let vertices = 3 * 2 * 3 * SIDES * sections.len().saturating_sub(1);
+    let vertices = 3 * 2 * 3 * SIDES * (sections.len() + PROFILE.len() - 2);
     geometry.positions.reserve(vertices);
     geometry.colors.reserve(vertices);
     geometry.uv.reserve(vertices);
@@ -157,8 +236,9 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
     .into_iter()
     .enumerate()
     {
-        let mut previous: Option<(Ring, f64)> = None;
-        for section in &sections {
+        let mut last = sections[0].signal;
+        let mut old = root(geometry, head, axis, layer, tint * (gain * last));
+        for section in &sections[1..] {
             let n = section.bin;
             let seed = layer * 637 + n * 33;
             let ring: Ring = std::array::from_fn(|j| {
@@ -170,36 +250,16 @@ fn shells(geometry: &mut Geometry, gas: &[&Parcel], head: DisplayPoint, gain: f6
                 let (sin, cos) = angle.sin_cos();
                 let spread = width * (0.76 + 0.46 * noise(i + 245) + 0.12 * phase.sin());
                 let radial = (sin * right + cos * up) * spread;
-                if n == 0 {
-                    // Start inside the opaque rock to avoid a seam at the trailing pole.
-                    head.position_m - axis * head.radius_m * 0.45 + section.radius_m * 0.41 * radial
-                } else {
-                    let offset = 0.78 * (noise(i + 72) - 0.5) * section.radius_m.min(0.6 * pitch_m);
-                    section.center_m + section.radius_m * radial + offset * axis
-                }
+                let offset = 0.78 * (noise(i + 72) - 0.5) * section.radius_m.min(0.6 * pitch_m);
+                section.center_m + section.radius_m * radial + offset * axis
             });
-            if let Some((old, last)) = previous {
-                let ripples = (0.67 * n as f64 - 9. * head.elapsed_s).sin();
-                let gaps = (0.65 + ripples).clamp(0., 1.);
-                let fade = 1. - breakup * (n as f64 / 10.).min(1.) * gaps;
-                let rgb = tint * (gain * fade * 0.5 * (last + section.signal));
-                for j in 0..SIDES {
-                    let k = (j + 1) % SIDES;
-                    geometry.triangle(
-                        old[j],
-                        old[k],
-                        ring[k],
-                        rgb * (0.19 + noise(seed + j) * 0.72),
-                    );
-                    geometry.triangle(
-                        old[j],
-                        ring[k],
-                        ring[j],
-                        rgb * (0.13 + noise(seed + j + 11) * 0.90),
-                    );
-                }
-            }
-            previous = Some((ring, section.signal));
+            let ripples = (0.67 * n as f64 - 9. * head.elapsed_s).sin();
+            let gaps = (0.65 + ripples).clamp(0., 1.);
+            let fade = 1. - breakup * (n as f64 / 10.).min(1.) * gaps;
+            let rgb = tint * (gain * fade * 0.5 * (last + section.signal));
+            geometry.band(old, ring, seed, |_| rgb);
+            old = ring;
+            last = section.signal;
         }
     }
 }
