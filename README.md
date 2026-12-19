@@ -1,13 +1,125 @@
 # Apsinaut
 
 Run `cargo run` from the repository root to explore the low-poly Earth. The
-terrain meshes ship with the application. In globe mode, drag with the left
-mouse button to orbit and scroll to zoom from 40,000 km down to 8 m
-of ground clearance. Press **W** to start at the Wenchang shore or **R**
+base mesh ships with the application. In globe mode, drag with the left
+mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
+Right-click to land or press **G** to descend at the current subpoint.
+Press **W** to start at the Wenchang shore or **R**
 to reset. The view tilts toward the horizon below 300 km. Both camera
 modes share one Earth mesh and the same spherical atmosphere.
 
 ![Earth as rendered at startup](docs/earth.png)
+
+## Landing anywhere on Earth
+
+Right-click the globe to select a point on the visible sea-level sphere or
+press **G** to descend at the current subpoint. Both start a vertical
+approach from 400 km at the selected longitude and latitude. Enter exact
+coordinates in degrees with longitude first, east and north positive.
+
+```sh
+cargo run -- --land -43.164 -22.957
+cargo run -- --land 86.925 27.9881
+```
+
+The descent lasts 16 seconds plus any wait for data. It holds at 400 km
+while loading the destination. The title shows signed coordinates, data
+source and, below 20 km, the observer's foot clearance above ground (AGL)
+and the mesh elevation. Drag, scroll or press **Esc** to interrupt. Use the
+arrow keys to look around from a fixed point. A steep slope may fill the
+initial view. **R** returns to the globe. Exit the scripted Wenchang ascent
+with **R** before selecting another landing site.
+
+The observer's feet touch the visible terrain when the eye is 1.8 m above
+the mesh along the local radius. The view uses a ray intersection with the
+final, displaced triangles before camera-relative positions are rounded to
+f32. This is a camera demonstration. It does not model a vehicle, a safe
+landing zone, orbital decay or atmospheric flight.
+
+### Streaming elevation
+
+[Copernicus DEM on AWS](https://registry.opendata.aws/copernicus-dem/)
+provides the 2021 release of GLO-30 Public and GLO-90 as
+[cloud-optimized GeoTIFFs](https://copernicus-dem-30m.s3.amazonaws.com/readme.html).
+They measure the surface, including some buildings and vegetation, in
+meters above EGM2008. We add those heights to the spherical Earth radius.
+The 1° tiles use WGS 84 longitude and latitude, north first, with 1 and 3
+arc-second latitude spacing respectively (nominally 30 and 90 m).
+Longitude spacing increases toward the poles. The AWS files omit the east
+and south duplicate posts. The sampler reads the actual raster dimensions
+and interpolates across shared borders including the date line. The
+[credits and licence notices](assets/earth/NOTICE.md) apply to renderings.
+
+Only the coverage index ships for the Copernicus streaming layer. Run
+`python3 tools/build_coverage.py` from the repository root to regenerate
+`assets/earth/coverage.bin` from the [30 m list](https://copernicus-dem-30m.s3.amazonaws.com/tileList.txt)
+and [90 m list](https://copernicus-dem-90m.s3.amazonaws.com/tileList.txt).
+The script verifies SHA-256 hashes before writing. Rows start at 90° S and
+columns at 180° W. Bits 0 and 1 mark GLO-30 and GLO-90 availability.
+The pinned lists contain 26,450 cells with both resolutions and 25 more
+with GLO-90 alone.
+
+- In free navigation, streaming starts below 650 km after the camera
+  settles. A worker loads up to 12 neighboring cells, three at a time.
+  HTTP range requests fetch the TIFF directory, the coarsest averaged
+  overview and the compressed blocks near the target. A region has a
+  25-second network budget. An obsolete result cannot replace a distant site.
+- Set `APSINAUT_DEM_CACHE` to change the cache directory from `target/dem`.
+  Compressed ranges persist until removed. Set `APSINAUT_OFFLINE=1` to use
+  only locally cached ranges. The title identifies missing terrain as
+  `ETOPO fallback`. Unlisted ocean cells use zero elevation. Near the
+  South Pole some unsampled sectors use interpolation along parallels.
+- GLO-30 takes priority. Missing or unreadable tiles fall back to GLO-90,
+  then to the packaged ETOPO overview. The sampler rejects non-finite heights and
+  values outside −500 to 9,000 m. Invalid native samples use the overview
+  when available. A near-zero height proxy for water can misclassify
+  low land. Land colors and snow lines are illustrative.
+- A shared edge midpoint refines both adjacent faces. The new point starts
+  on the displaced edge and moves toward the measured radius. Refinement
+  targets a minimum edge-length threshold of 46 m, increasing with camera
+  height and distance from the selected point. The native-to-overview
+  blend spans 4–7.5 km. Each Copernicus region fades into ETOPO across
+  its outer half, up to a radius of 132 km. The radius shrinks at high
+  latitudes to bound the number of tile reads. New regions fade in over
+  0.85 seconds. The wider ETOPO surface fades into the base mesh between
+  300 and 600 km from the selected point. The entire layer fades in as
+  the camera descends from 650 to 400 km. The first 4 km around Wenchang
+  retain the baked coast, with a transition out to 9 km. The reference
+  ascent uses only the packaged data.
+
+### Reproducing landing checks
+
+```sh
+# Real-data checks, online on the first run or with a populated cache
+cargo test --bin apsinaut copernicus_landings -- --ignored --nocapture
+# Seven frames in target/landing at 400, 40, 10 and 2 km, then 500, 30 and 1.8 m
+cargo run -- --capture-landing -43.164 -22.957
+# 960 raw RGBA frames, 1280 × 800, 42° vertical field of view, 60 fps
+cargo run -- --capture-landing-video -43.164 -22.957
+ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/landing/landing.rgba \
+  -vf 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p' \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v libx264 -crf 14 \
+  -movflags +faststart -metadata comment="$(cat assets/earth/NOTICE.md)" target/landing/landing.mp4
+```
+
+Captures wait for the terrain request before the first frame. Check the
+reported source. To reproduce the original globe on
+the same trajectory, set `APSINAUT_BASE_GLOBE=1` before running a capture.
+This bypasses both the intermediate overview and streaming.
+The camera tilts from nadir to 8° below the horizon, ending at bearing 46°.
+
+| Longitude, latitude | Source | Raster / mesh, m | Approach and touchdown |
+| --- | --- | ---: | --- |
+| −43.164, −22.957 | GLO-30 | 43.92 / 43.86 | Guanabara Bay opens into separate headlands. Water classification blends with the geometry. |
+| 86.925, 27.9881 | GLO-30 | 8720.44 / 8718.22 | Snow ridges are visible on approach. The final view faces a steep slope. |
+| 46.36, 39.8 | GLO-90 | 1704.89 / 1708.10 | The valley remains visible at eye height in a cell without public GLO-30. |
+| 180, 66 | GLO-30 | 150.72 / 150.65 | The date line and a latitude tile boundary meet without an open edge. |
+| 0, −90 | GLO-30 | 2835.76 / 2833.74 | Interpolating between loaded meridians removed a false ice wall. Some facets remain apparent. |
+| 0, 90 | Sea level | 0 / ≈0 | The horizon is continuous. Sea ice is not modeled. |
+
+The comparison uses a point sample and an independently intersected mesh.
+The difference depends on local relief and simplification. The 1 mm
+clearance tolerance checks alignment with the rendered mesh only.
 
 ## Wenchang ascent
 
@@ -89,7 +201,7 @@ of the chosen model, independent of the artistic direction.
 
 ## Terrain sources
 
-The two global terrain inputs use WGS 84 longitude (−180° to 180°, east positive) and latitude
+The two inputs for the packaged globe use WGS 84 longitude (−180° to 180°, east positive) and latitude
 (−90° to 90°, north positive). Retrieved 2026-12-19.
 
 - NOAA National Centers for Environmental Information (2022).
@@ -131,6 +243,14 @@ inside Antarctica. The Wenchang inset replaces the surrounding cap. A 3D
 convex hull connects the rest of the sphere to the inset's 87 boundary
 vertices. The gap in sampling out to 3,390 km in the tangent plane leaves
 room for the rim edges. Every edge must have two incident faces.
+
+The same baker writes `overview.zlib` for the intermediate scale and offline
+fallback. The 5,400 × 2,700 array stores north-first 4 arc-minute cells.
+Each code is the nearest integer to the square root of eight times the
+mean elevation in meters of a 4 × 4 ETOPO block, clamped to the byte range
+with negative means set to zero. The runtime decompresses the array once,
+squares the codes and divides by eight before bilinear interpolation.
+This layer smooths peaks and may omit narrow islands and low coastal land.
 
 Outside the inset, triangle centers determine land or water. Vertex heights
 use nearest ETOPO cells rounded to meters. Shorelines, water and negative
@@ -349,8 +469,8 @@ Run the synthetic terrain tests without downloading any rasters.
 uv run --python 3.12 --with-requirements tools/requirements.txt python -m unittest discover -s tools
 ```
 
-The globe captures use a 1280 × 800 sRGB target and 42° vertical field
-of view. The orbit camera points at Earth's center with north up. The
+The original globe captures use only packaged terrain. They use a
+1280 × 800 sRGB target and 42° vertical field of view. The orbit camera points at Earth's center with north up. The
 low approach tilts toward the northeast. Raw RGBA video uses 60 fps.
 The [encoding settings above](#wenchang-ascent) apply to each file.
 
@@ -382,4 +502,4 @@ On the 12 s track the previous global mesh switched from 101,218 to
 was 218 faces per frame. Mean absolute RGB change between the two raw
 frames at 6.95 s fell from 9.75 to 3.52 levels on a 0–255 scale.
 This includes camera motion and lighting. It does not measure frame rate.
-The simulator has no collision surface or landing dynamics yet.
+The observer uses the terrain for ground contact. Vehicle landing dynamics remain unimplemented.

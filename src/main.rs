@@ -1,12 +1,34 @@
 mod ascent;
 mod capture;
 mod earth;
+mod landing;
 mod view;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
-    let capture = std::env::args().find_map(|arg| capture::Capture::from_arg(&arg));
+    let args: Vec<_> = std::env::args().collect();
+    let mut capture = args.iter().find_map(|arg| capture::Capture::from_arg(arg));
+    let mut landing = None;
+    if let Some(i) = args.iter().position(|v| {
+        matches!(
+            v.as_str(),
+            "--land" | "--capture-landing" | "--capture-landing-video"
+        )
+    }) {
+        let site = match landing::Destination::parse(&args[i + 1..]) {
+            Ok(site) => site,
+            Err(e) => {
+                eprintln!("{e}");
+                return AppExit::error();
+            }
+        };
+        match args[i].as_str() {
+            "--land" => landing = Some(site),
+            "--capture-landing" => capture = Some(capture::Capture::Landing(site)),
+            _ => capture = Some(capture::Capture::LandingVideo(site)),
+        }
+    }
     let mut app = App::new();
     if capture.is_some() {
         app.add_plugins(
@@ -44,6 +66,8 @@ fn main() -> AppExit {
     ));
     if let Some(mode) = capture {
         app.add_plugins(mode);
+    } else {
+        app.add_plugins(landing::LandingPlugin(landing));
     }
     app.run()
 }

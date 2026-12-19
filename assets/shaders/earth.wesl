@@ -27,19 +27,31 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let offset = in.world_position.xyz;
     let p = offset + view.world_position;
     let eye = -normalize(offset);
-    let normal = normalize(cross(dpdy(offset), dpdx(offset)));
+    // At eye height a pixel spans millimeters. Taking the cross product
+    // in Earth radii can underflow during normalization on mobile GPUs.
+    let meters = offset * EARTH_RADIUS;
+    let normal = normalize(cross(dpdy(meters), dpdx(meters)));
     // Studio lighting follows the viewer, keeping every longitude inspectable.
     let sun = globe_sun(view.world_from_view);
     let diffuse = max(0.0, dot(normal, sun));
     let light = vec3(0.20, 0.26, 0.38) + diffuse * sunlight(p * EARTH_RADIUS, sun) * vec3(1.12, 1.10, 1.08);
     let glint = pow(max(dot(normal, normalize(eye + sun)), 0.0), 52.0);
     let slope = in.world_normal;
-    let water = step(0.5, in.color.a);
+    let exterior = in.uv.x > 9000000.0;
+    let coverage = select(0.0, in.uv.y, exterior);
+    let water = select(step(0.5, in.color.a), smoothstep(0.46, 0.60, in.color.a), exterior);
+    let pigment = mix(in.color.rgb, vec3(0.020, 0.29, 0.44), water * coverage);
     let strength = (1.0 - water) * smoothstep(10.0,140.0,in.uv_b.x)
                  * (1.0 - smoothstep(1.1,1.7,length(view.world_position)));
-    let base = in.color.rgb * light;
+    let base = pigment * light;
     let relief = hillshade(base, slope, sun, in.uv_b.y);
     var surface = mix(base, relief, strength) + water * glint * vec3(0.06, 0.14, 0.17);
+    // A steep face already has strong directional light. Roll off the
+    // orbital contrast boost as real relief fills the field of view.
+    let facing = dot(slope, sun);
+    let grade = facing * inverseSqrt(facing * facing + 0.16 * 0.16);
+    let rock = pigment * (vec3(0.22, 0.29, 0.41) + 0.58 * light + grade * vec3(0.29, 0.24, 0.16));
+    surface = mix(surface, rock, coverage * (1.0 - water));
     let distance = length(offset) * EARTH_RADIUS;
     // The close-range inset uses the same nested shading and shore field
     // as the ascent. Its influence goes to zero well inside the shared rim.

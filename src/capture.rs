@@ -1,6 +1,11 @@
 use std::{fs::File, io::Write};
 
-use crate::{ascent::Track, view::Orbit};
+use crate::{
+    ascent::Track,
+    earth::{dem::Stream, stream_detail},
+    landing::{DURATION, Destination, EYE_M},
+    view::Orbit,
+};
 use bevy::{
     camera::RenderTarget,
     prelude::*,
@@ -10,13 +15,15 @@ use bevy::{
     },
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Resource)]
 pub enum Capture {
     Ascent,
     AscentVideo,
     Globe,
     GlobeVideo,
     SurfaceVideo,
+    Landing(Destination),
+    LandingVideo(Destination),
 }
 
 impl Capture {
@@ -33,6 +40,8 @@ impl Capture {
 
     fn frames(self) -> usize {
         match self {
+            Self::Landing(_) => LANDING.len(),
+            Self::LandingVideo(_) => (DURATION * FPS as f64) as usize,
             Self::Ascent => SHOTS.len(),
             Self::Globe => GLOBE_SHOTS.len(),
             Self::AscentVideo => 18 * FPS,
@@ -43,6 +52,10 @@ impl Capture {
 
     fn set_frame(self, index: usize, track: &mut Track, orbit: &mut Orbit) {
         match self {
+            Self::Landing(target) => *orbit = target.view(LANDING[index].1),
+            Self::LandingVideo(target) => {
+                *orbit = target.at(DURATION * index as f64 / (self.frames() - 1) as f64)
+            }
             Self::Ascent => track.seek(SHOTS[index].1),
             Self::AscentVideo => track.seek(index as f64 / FPS as f64),
             Self::Globe => {
@@ -64,15 +77,16 @@ impl Capture {
 
 impl Plugin for Capture {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Sequence {
-            mode: *self,
-            index: 0,
-            frames: 0,
-            pending: false,
-            video: None,
-        })
-        .add_systems(PostStartup, prepare)
-        .add_systems(Update, capture);
+        app.insert_resource(*self)
+            .insert_resource(Sequence {
+                mode: *self,
+                index: 0,
+                frames: 0,
+                pending: false,
+                video: None,
+            })
+            .add_systems(PostStartup, prepare)
+            .add_systems(Update, capture.after(stream_detail));
     }
 }
 
@@ -86,6 +100,15 @@ const SHOTS: [(&str, f64); 7] = [
     ("04-leo", 18.),
 ];
 const FPS: usize = 60;
+const LANDING: [(&str, f64); 7] = [
+    ("orbit", 400_000.),
+    ("regional", 40_000.),
+    ("approach", 10_000.),
+    ("low", 2000.),
+    ("final", 500.),
+    ("flare", 30.),
+    ("landed", EYE_M),
+];
 const GLOBE_SHOTS: [(&str, f64, f64, f64); 14] = [
     ("africa", 23., 19., 14_800_000.),
     ("pacific", 180., 17., 5_100_000.),
@@ -120,6 +143,8 @@ fn prepare(
     mut sequence: ResMut<Sequence>,
 ) {
     let (directory, video) = match sequence.mode {
+        Capture::Landing(_) => ("target/landing", None),
+        Capture::LandingVideo(_) => ("target/landing", Some("landing")),
         Capture::Ascent => ("target/ascent", None),
         Capture::AscentVideo => ("target/ascent", Some("ascent")),
         Capture::Globe => ("target/globe", None),
@@ -139,7 +164,22 @@ fn capture(
     target: Single<&RenderTarget, With<Camera3d>>,
     mut sequence: ResMut<Sequence>,
     mut exit: MessageWriter<AppExit>,
+    stream: Res<Stream>,
 ) {
+    if matches!(
+        sequence.mode,
+        Capture::Landing(_) | Capture::LandingVideo(_)
+    ) && !stream.ready()
+    {
+        return;
+    }
+    if let Capture::Landing(dest) | Capture::LandingVideo(dest) = sequence.mode
+        && sequence.index == 0
+        && sequence.frames == 0
+    {
+        let focus = dest.view(0.).eye_m();
+        eprintln!("Landing terrain: {}", stream.status(focus));
+    }
     // Allow extra frames on startup for the new render target and assets.
     let settle_frames = if sequence.index == 0 { 14 } else { 1 };
     sequence.frames += 1;
@@ -168,6 +208,7 @@ fn saved(
         file.write_all(pixels).unwrap();
     } else {
         let path = match sequence.mode {
+            Capture::Landing(_) => format!("target/landing/{}.png", LANDING[index].0),
             Capture::Globe => format!("target/globe/{}.png", GLOBE_SHOTS[index].0),
             Capture::Ascent => format!("target/ascent/{}.png", SHOTS[index].0),
             _ => unreachable!(),

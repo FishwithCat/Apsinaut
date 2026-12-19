@@ -1,3 +1,4 @@
+pub(crate) mod dem;
 mod lod;
 use bevy::{
     camera::visibility::NoFrustumCulling,
@@ -40,8 +41,14 @@ impl Plugin for EarthPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<Surface>::default())
             .init_resource::<Earth>()
+            .init_resource::<dem::Stream>()
             .add_systems(Startup, spawn_earth)
-            .add_systems(Update, select_detail.after(crate::view::navigate));
+            .add_systems(
+                Update,
+                (stream_detail, select_detail)
+                    .chain()
+                    .after(crate::view::navigate),
+            );
     }
 }
 
@@ -94,13 +101,35 @@ fn spawn_earth(mut commands: Commands, earth: Res<Earth>, mut materials: ResMut<
     ));
 }
 
+pub(crate) fn stream_detail(
+    orbit: Res<Orbit>,
+    track: Res<crate::ascent::Track>,
+    time: Res<Time>,
+    mut stream: ResMut<dem::Stream>,
+    capture: Option<Res<crate::capture::Capture>>,
+) {
+    use crate::capture::Capture;
+    if std::env::var_os("APSINAUT_BASE_GLOBE").is_some() {
+        return;
+    }
+    let focus = orbit.eye_m().normalize() * RADIUS_M;
+    // Keep the original reference sequences offline and deterministic.
+    let requested = match capture.as_deref() {
+        Some(Capture::Landing(_) | Capture::LandingVideo(_)) => true,
+        Some(_) => false,
+        None => !track.active() && orbit.altitude_m <= dem::MAX_ZOOM_M,
+    };
+    stream.update(focus, requested, time.delta_secs_f64());
+}
+
 fn select_detail(
     orbit: Res<Orbit>,
     track: Res<crate::ascent::Track>,
     earth: Res<Earth>,
     mut camera: Single<(&Camera, &Projection, &mut Transform), With<Camera3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut previous: Local<Option<(DVec3, f64, bool)>>,
+    mut previous: Local<Option<(DVec3, f64, bool, u64)>>,
+    mut stream: ResMut<dem::Stream>,
 ) {
     let (camera, projection, transform) = &mut *camera;
     let Projection::Perspective(lens) = &**projection else {
@@ -109,20 +138,28 @@ fn select_detail(
     let viewport = camera.physical_viewport_size().map_or(800, |size| size.y);
     let focal_px = 0.5 * f64::from(viewport) / (0.5 * f64::from(lens.fov)).tan();
     let eye = track.eye_m().unwrap_or_else(|| orbit.eye_m());
-    let key = (eye, focal_px, track.active());
-    // Navigation resets the transform to nominal altitude on input,
-    // including repeated requests for the same ground-level view.
-    if previous.as_ref() == Some(&key) && (track.active() || !orbit.is_changed()) {
+    let key = (eye, focal_px, track.active(), stream.revision);
+    // Turning in place resets the transform to nominal altitude. Restore
+    // the terrain correction without rebuilding the camera-relative mesh.
+    if previous.as_ref() == Some(&key) {
+        if !track.active() && orbit.is_changed() {
+            transform.translation = render_position(eye + eye.normalize() * stream.ground_m);
+        }
         return;
     }
     let eye = if track.active() {
         eye
     } else {
-        let actual = earth.planet.orbit_eye(eye);
-        transform.translation = render_position(actual);
-        actual
+        earth.planet.orbit_eye(eye)
     };
-    let mesh = earth.planet.mesh(eye, focal_px, track.active());
+    let (mesh, actual) =
+        earth
+            .planet
+            .mesh(eye, focal_px, track.active(), &stream, orbit.altitude_m);
+    if !track.active() {
+        transform.translation = render_position(actual);
+        stream.ground_m = actual.length() - RADIUS_M - orbit.altitude_m;
+    }
     meshes.insert(earth.mesh.id(), mesh).unwrap();
     *previous = Some(key);
 }

@@ -13,7 +13,7 @@ use crate::earth::{RADIUS_M, position_m, render_position};
 pub struct GlobeLayer;
 
 /// Globe coordinates use one Earth radius per render unit.
-pub const NEAR: f32 = (0.5 / RADIUS_M) as f32;
+pub const NEAR: f32 = (0.05 / RADIUS_M) as f32;
 
 pub struct ViewPlugin;
 
@@ -42,6 +42,8 @@ pub struct Orbit {
     lon: f64,
     lat: f64,
     pub altitude_m: f64,
+    pub heading: f32,
+    pub tilt: f32,
 }
 
 impl Default for Orbit {
@@ -50,6 +52,8 @@ impl Default for Orbit {
             lon: 23_f64.to_radians(),
             lat: 19_f64.to_radians(),
             altitude_m: 14_800_000.0,
+            heading: 46_f32.to_radians(),
+            tilt: 82_f32.to_radians(),
         }
     }
 }
@@ -60,6 +64,7 @@ impl Orbit {
             lon: lon.to_radians(),
             lat: lat.to_radians(),
             altitude_m,
+            ..default()
         }
     }
 
@@ -69,13 +74,19 @@ impl Orbit {
 
     fn transform(&self) -> Transform {
         let eye = render_position(self.eye_m());
-        let mut camera = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+        // The local north vector stays defined at both poles.
+        let north = Vec3::new(
+            (-self.lon.sin() * self.lat.sin()) as f32,
+            self.lat.cos() as f32,
+            (-self.lon.cos() * self.lat.sin()) as f32,
+        );
+        let mut camera = Transform::from_translation(eye).looking_at(Vec3::ZERO, north);
         // Ease from a north-up map to a low oblique view. At ground level
         // the horizon gives a useful view even on a broad, flat triangle.
         let k = ((300_000. / self.altitude_m).ln() / (300_000_f64 / 60.).ln()).clamp(0., 1.);
         let tilt = (k * k * (3. - 2. * k)) as f32;
-        camera.rotate_local_z(-46_f32.to_radians() * tilt);
-        camera.rotate_local_x(82_f32.to_radians() * tilt);
+        camera.rotate_local_z(-self.heading * tilt);
+        camera.rotate_local_x(self.tilt * tilt);
         camera
     }
 }
@@ -125,7 +136,8 @@ pub fn navigate(
     if mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
         let speed = 0.001 * orbit.altitude_m / RADIUS_M;
         orbit.lon -= motion.delta.x as f64 * speed;
-        orbit.lat = (orbit.lat + motion.delta.y as f64 * speed).clamp(-1.569, 1.569);
+        orbit.lat = (orbit.lat + motion.delta.y as f64 * speed)
+            .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
     }
     if scroll.delta.y != 0.0 {
         let rate = match scroll.unit {
@@ -133,7 +145,7 @@ pub fn navigate(
             MouseScrollUnit::Pixel => 0.002,
         };
         let zoom = (-rate * scroll.delta.y as f64).exp();
-        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(8.0, 40_000_000.0);
+        orbit.altitude_m = (orbit.altitude_m * zoom).clamp(crate::landing::EYE_M, 40_000_000.0);
     }
     if keys.just_pressed(KeyCode::KeyW) {
         *orbit = Orbit::from_degrees(110.95113, 19.60392, 8.);
@@ -176,7 +188,7 @@ mod tests {
         let orbit = app.world().resource::<Orbit>();
         assert!(orbit.lon < Orbit::default().lon && orbit.lat > Orbit::default().lat);
         // Clamping and resetting assign exact constants, so no tolerance is needed.
-        assert_eq!(orbit.altitude_m, 8.0);
+        assert_eq!(orbit.altitude_m, crate::landing::EYE_M);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::KeyR);

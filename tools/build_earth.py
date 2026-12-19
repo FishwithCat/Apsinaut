@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 import struct
+import zlib
 
 import numpy as np
 import rasterio
@@ -211,6 +212,13 @@ def bake(dem, land, count=98000, tolerance=0.1, peak_block=60):
             f.write(struct.pack("<IIf", int(src), int(dest), scale))
 
 
+def bake_overview(dem):
+    """One byte per 4 × 4 arc-minute cell. Zero denotes sea level."""
+    mean = dem.reshape(2700, 4, 5400, 4).mean(axis=(1, 3), dtype=np.float64)
+    codes = np.rint(np.sqrt(np.maximum(mean, 0) * 8)).clip(0, 255).astype("u1")
+    (OUT / "overview.zlib").write_bytes(zlib.compress(codes.tobytes(), level=9))
+
+
 if __name__ == "__main__":
     for name, digest in {
         "land.zip": "1926c621afd6ac67c3f36639bb1236134a48d82226dc675d3e3df53d02d2a3de",
@@ -230,4 +238,5 @@ if __name__ == "__main__":
         assert dem.min() > -12000 and dem.max() < 9000, (
             "Unexpected elevation or missing data"
         )
+    bake_overview(dem)
     bake(dem, land)

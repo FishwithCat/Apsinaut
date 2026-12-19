@@ -10,6 +10,9 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_pbr", "bevy_core_pipeline", "bevy_render", "bevy_asset", "bevy_window",
     "bevy_mesh", "bevy_shader", "bevy_camera", "bevy_color", "bevy_image", "png",
 ] }
+flate2 = "1.1.11"
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "native-tls"] }
+tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 
 [profile.dev]
 debug = 0

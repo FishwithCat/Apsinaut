@@ -1,7 +1,8 @@
 //! Progressive Earth mesh. One index space covers both the Wenchang inset
 //! and the rest of the sphere. Positions are f64 meters from Earth's center
 //! along Wenchang east, up and south, including in globe mode.
-use super::{RADIUS_M, position_m, terrain_lift_m};
+mod detail;
+use super::{RADIUS_M, dem::Stream, position_m, terrain_lift_m};
 use bevy::{
     asset::RenderAssetUsages,
     math::{DMat3, DVec3},
@@ -198,7 +199,14 @@ impl Planet {
 
     /// Globe eye is Earth-fixed. Ascent eye is in the launch frame,
     /// relative to Earth's center. Subtract the latter before narrowing.
-    pub fn mesh(&self, camera_m: DVec3, focal_px: f64, ascent: bool) -> Mesh {
+    pub fn mesh(
+        &self,
+        camera_m: DVec3,
+        focal_px: f64,
+        ascent: bool,
+        stream: &Stream,
+        zoom: f64,
+    ) -> (Mesh, DVec3) {
         let eye = if ascent {
             camera_m
         } else {
@@ -207,10 +215,24 @@ impl Planet {
         // Oblique views show long, nearly edge-on silhouettes. Use a
         // tighter error budget there than in the nadir globe view.
         let selection = self.select(eye, if ascent { 2.5 * focal_px } else { focal_px });
-        self.render(eye, &selection, ascent)
+        let detail = (!ascent && zoom < super::dem::MAX_ZOOM_M && stream.enabled()).then(|| {
+            detail::Detail {
+                field: stream,
+                center: eye.normalize() * RADIUS_M,
+                zoom,
+                frame: self.frame,
+            }
+        });
+        self.render(eye, &selection, ascent, detail)
     }
 
-    fn render(&self, eye: DVec3, selection: &Selection, ascent: bool) -> Mesh {
+    fn render(
+        &self,
+        mut eye: DVec3,
+        selection: &Selection,
+        ascent: bool,
+        detail: Option<detail::Detail>,
+    ) -> (Mesh, DVec3) {
         let relief = relief_weight(eye.length() - RADIUS_M);
         let mut sites = self.sites.clone();
         for (i, site) in sites.iter_mut().enumerate() {
@@ -229,9 +251,37 @@ impl Planet {
                 shelter: a.shelter + (b.shelter - a.shelter) * t as f32,
             };
         }
+        // The scripted ascent horizon stays inside the launch rim.
+        let faces = if ascent {
+            &self.faces[..self.local_colors.len()]
+        } else {
+            &self.faces
+        };
+        let active: Vec<_> = faces
+            .iter()
+            .enumerate()
+            .filter_map(|(id, face)| selection.face(face).map(|tri| (id, tri)))
+            .collect();
+        let (triangles, influence) = if let Some(patch) = detail {
+            let result = patch.refine(&mut sites, active);
+            let ray = eye.normalize();
+            if let Some(surface) = detail::contact(&sites, &result.0, ray) {
+                let correction = surface * (1. - relief_weight(patch.zoom));
+                eye = ray * (RADIUS_M + patch.zoom + correction);
+            }
+            result
+        } else {
+            (active, Vec::new())
+        };
+        let latitude = (self.frame * eye.normalize())
+            .y
+            .clamp(-1., 1.)
+            .asin()
+            .to_degrees()
+            .abs() as f32;
         let mut points = vec![Vec3::ZERO; sites.len()];
         for (i, site) in sites.iter().enumerate() {
-            if selection.indices[i] != i {
+            if i < selection.indices.len() && selection.indices[i] != i {
                 continue;
             }
             let corrected = site.point;
@@ -242,22 +292,13 @@ impl Planet {
             };
         }
 
-        // Outside the launch rim no part of the sphere is visible anywhere
-        // on the ascent track, even at the 400 km endpoint.
-        let faces = if ascent {
-            &self.faces[..self.local_colors.len()]
-        } else {
-            &self.faces
-        };
         let mut positions = Vec::new();
         let mut colors = Vec::new();
         let mut lighting = Vec::new();
         let mut uv = Vec::new();
         let mut slopes = Vec::new();
-        for (index, face) in faces.iter().enumerate() {
-            let Some(ids) = selection.face(face) else {
-                continue;
-            };
+        for (index, ids) in triangles {
+            let face = &faces[index];
             let p = ids.map(|i| points[i]);
             let [a, b, c] = p;
             let size = (b - a).cross(c - a).length().sqrt();
@@ -275,20 +316,27 @@ impl Planet {
                     / cross.length_squared().max(1e-12);
                 slopes.extend([slope.to_array(); 3]);
                 let local = index < self.local_colors.len();
-                uv.extend(ids.map(|i| {
-                    if local {
-                        sites[i].point.xz().as_vec2().to_array()
+                let detail = ids.map(|i| influence.get(i).copied().unwrap_or_default());
+                let weight = detail.iter().map(|d| d.weight).sum::<f32>() / 3.;
+                let material = if weight > 0. {
+                    detail::tint(face.color, ids.map(|i| sites[i]), weight, latitude)
+                } else {
+                    face.color
+                };
+                for (i, d) in ids.into_iter().zip(detail) {
+                    let mut color = material;
+                    if local && weight == 0. {
+                        uv.push(sites[i].point.xz().as_vec2().to_array());
+                        let shore = sites[i].shore.abs();
+                        color[3] = if color[3] > 0.5 { 1. + shore } else { -shore };
                     } else {
-                        [1e6; 2]
+                        // Beyond the baked paint, UV.y carries DEM coverage.
+                        // Interpolated alpha traces the new shoreline.
+                        uv.push([1e7, d.weight]);
+                        color[3] += (d.water - color[3]) * d.weight;
                     }
-                }));
-                colors.extend(ids.map(|i| {
-                    // Preserve the water flag on both sides of a shore cut.
-                    let mut color = face.color;
-                    let shore = sites[i].shore.abs();
-                    color[3] = if color[3] > 0.5 { 1. + shore } else { -shore };
-                    color
-                }));
+                    colors.push(color);
+                }
             }
             positions.extend(p.map(|v| v.to_array()));
             let shelter = ids.map(|i| sites[i].shelter).iter().sum::<f32>() / 3.;
@@ -302,11 +350,12 @@ impl Planet {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, lighting)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        if ascent {
+        let mesh = if ascent {
             mesh.with_computed_flat_normals()
         } else {
             mesh.with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, slopes)
-        }
+        };
+        (mesh, self.frame * eye)
     }
 
     #[cfg(test)]
@@ -315,7 +364,7 @@ impl Planet {
             indices: (0..self.sites.len()).collect(),
             moving: vec![],
         };
-        self.render(DVec3::Y * RADIUS_M, &exact, true)
+        self.render(DVec3::Y * RADIUS_M, &exact, true, None).0
     }
 }
 
@@ -440,6 +489,140 @@ mod tests {
         assert!(counts[0].abs_diff(counts[1]) < 10 && counts[2].abs_diff(counts[3]) < 10);
     }
 
+    fn rendered_clearance(mesh: &Mesh, actual: DVec3) -> f64 {
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let ray = actual.normalize();
+        // Measure the radial intersection independently on the final
+        // GPU vertices. Only consider triangles facing the camera.
+        positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .find_map(|face| {
+                let [a, b, c] = face.map(|p| Vec3::from_array(p).as_dvec3() * RADIUS_M);
+                if [a.cross(b), b.cross(c), c.cross(a)]
+                    .iter()
+                    .any(|n| n.dot(ray) < 0.)
+                {
+                    return None;
+                }
+                let n = (b - a).cross(c - a);
+                (n.dot(ray) > 0.).then(|| -n.dot(a) / n.dot(ray))
+            })
+            .expect("A triangle must lie under the camera")
+    }
+
+    #[test]
+    fn refined_sphere_is_closed_during_descent() {
+        let planet = globe();
+        for (lon, lat, zoom) in [
+            (180., 66., 2000.),
+            (-43.164, -22.957, 10000.),
+            (0., 90., 1.8),
+            (0., -90., 1.8),
+        ] {
+            let center = eye(lon, lat, 0.);
+            let field = Stream::flat(planet.frame * center, 123.);
+            let mut sites = planet.sites.clone();
+            let selection = planet.select(eye(lon, lat, zoom), 1042.);
+            for &(i, j, t) in &selection.moving {
+                sites[i].point = sites[i].point.lerp(sites[j].point, t);
+            }
+            let faces: Vec<_> = planet
+                .faces
+                .iter()
+                .enumerate()
+                .filter_map(|(id, f)| selection.face(f).map(|tri| (id, tri)))
+                .collect();
+            let before = faces.len();
+            let patch = detail::Detail {
+                field: &field,
+                center,
+                zoom,
+                frame: planet.frame,
+            };
+            let (after, _) = patch.refine(&mut sites, faces);
+            assert!(after.len() > before);
+            let mut edges = HashSet::new();
+            for (_, [a, b, c]) in after {
+                for edge in [(a, b), (b, c), (c, a)] {
+                    assert!(edges.insert(edge));
+                }
+                let [x, y, z] = [a, b, c].map(|i| sites[i].point);
+                assert!(
+                    (y - x).cross(z - x).dot(x) > 0.,
+                    "Inverted refined face at {lon} {lat}"
+                );
+            }
+            assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+        }
+    }
+
+    #[test]
+    fn landing_follows_the_visible_surface() {
+        let planet = globe();
+        let height = crate::landing::EYE_M;
+        for (lon, lat, ground) in [
+            (180., 66., 1200.),
+            (0., 90., 0.),
+            (0., -90., 2700.),
+            (-43.164, -22.957, -10.),
+        ] {
+            let p = planet.frame * eye(lon, lat, 0.);
+            let field = Stream::flat(p, ground);
+            let nominal = planet.orbit_eye(p.normalize() * (RADIUS_M + height));
+            let (mesh, actual) = planet.mesh(nominal, 1042., false, &field, height);
+            // At <46 m edge length, spherical chord sag and f32 rounding
+            // total less than a millimeter at the observer.
+            assert!(
+                (actual.length() - RADIUS_M - height - f64::from(ground)).abs() < 0.001,
+                "{lon}, {lat} surface {}",
+                actual.length() - RADIUS_M - height
+            );
+            assert!((rendered_clearance(&mesh, actual) - height).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    #[ignore = "reads real Copernicus blocks from the cache or S3"]
+    fn copernicus_landings() {
+        use crate::earth::dem::Region;
+        let planet = globe();
+        let h = crate::landing::EYE_M;
+        for (lon, lat, source) in [
+            (86.925_f64, 27.9881_f64, "GLO-30"),
+            (-43.164, -22.957, "GLO-30"),
+            (46.36, 39.8, "GLO-90"),
+            (180., 66., "GLO-30"),
+            (0., -90., "GLO-30"),
+        ] {
+            let p = position_m(lon.to_radians(), lat.to_radians(), 0.);
+            let region = Region::load(p);
+            let measured = region.height(p, 0.).unwrap();
+            let field = Stream::loaded(region);
+            assert_eq!(field.status(p), source);
+            let nominal = planet.orbit_eye(p.normalize() * (RADIUS_M + h));
+            let (mesh, actual) = planet.mesh(nominal, 1042., false, &field, h);
+            let interpolated = actual.length() - RADIUS_M - h;
+            let clearance = rendered_clearance(&mesh, actual);
+            println!(
+                "{lon} {lat} {source} raster {measured:.2} mesh {interpolated:.2} clearance {clearance:.6}"
+            );
+            // The summit sample can miss the actual peak by multiple posts.
+            if lon == 86.925 {
+                assert!((8500.0..8900.0).contains(&measured));
+            }
+            // Allow one local triangle of horizontal error on a 1:1 slope.
+            assert!((interpolated - f64::from(measured)).abs() < 46.);
+            // The camera must follow even very steep facets to within 1 mm.
+            assert!((clearance - h).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn clearance_above_rendered_triangles() {
         let earth = globe();
@@ -452,31 +635,8 @@ mod tests {
         ] {
             let nominal = position_m(lon.to_radians(), lat.to_radians(), 8.);
             let actual = earth.orbit_eye(nominal);
-            let mesh = earth.mesh(actual, 1042., false);
-            let positions = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
-                .unwrap()
-                .as_float3()
-                .unwrap();
-            let ray = actual.normalize();
-            // Measure the radial intersection independently on the final
-            // GPU vertices. Only consider triangles facing the camera.
-            let distance = positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .find_map(|face| {
-                    let [a, b, c] = face.map(|p| Vec3::from_array(p).as_dvec3() * RADIUS_M);
-                    if [a.cross(b), b.cross(c), c.cross(a)]
-                        .iter()
-                        .any(|n| n.dot(ray) < 0.)
-                    {
-                        return None;
-                    }
-                    let n = (b - a).cross(c - a);
-                    (n.dot(ray) > 0.).then(|| -n.dot(a) / n.dot(ray))
-                })
-                .expect("A triangle must lie under the camera");
+            let mesh = earth.mesh(actual, 1042., false, &Stream::default(), 8.).0;
+            let distance = rendered_clearance(&mesh, actual);
             // Allow 5 cm for f32 rounding on the largest regional faces
             // whose corners can be more than 100 km from this ray.
             assert!(
