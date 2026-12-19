@@ -1,4 +1,5 @@
 use bevy::{
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     math::DVec3,
     prelude::*,
@@ -35,6 +36,11 @@ struct Space {
     atmosphere: u32,
     #[storage(2, read_only)]
     lighting: Handle<bevy::render::storage::ShaderBuffer>,
+    #[texture(3)]
+    #[sampler(4)]
+    stars: Handle<Image>,
+    #[texture(5)]
+    milky_way: Handle<Image>,
 }
 
 impl Material for Space {
@@ -145,6 +151,7 @@ impl Orbit {
 
 fn setup(
     body: Res<Body>,
+    assets: Res<AssetServer>,
     lighting: Res<crate::lighting::Lighting>,
     mut commands: Commands,
     orbit: Res<Orbit>,
@@ -162,6 +169,16 @@ fn setup(
         }),
         orbit.transform(&body),
     ));
+    // Bilinear filtering crosses the 12h RA seam, but never wraps pole to pole.
+    let stars = assets
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                ..ImageSamplerDescriptor::linear()
+            });
+        })
+        .load("sky/stars.png");
     // The sky shader places these directions at reverse-Z infinity.
     let sky = Sphere::new(1.0)
         .mesh()
@@ -175,6 +192,8 @@ fn setup(
         MeshMaterial3d(materials.add(Space {
             atmosphere: u32::from(body.atmosphere),
             lighting: lighting.0.clone(),
+            stars,
+            milky_way: assets.load("sky/milkyway.png"),
         })),
     ));
 }

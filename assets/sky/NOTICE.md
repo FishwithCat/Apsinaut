@@ -1,0 +1,41 @@
+# Star map credits
+
+Adapted from [Deep Star Maps 2020, NASA Scientific Visualization Studio, no. 4851](https://science.nasa.gov/svs/deep-star-maps-2020/).
+Credit NASA Goddard Space Flight Center, Ernie Wright (USRA), the Gaia team
+and ESA. NASA combined Hipparcos-2, Tycho-2 and Gaia DR2 with cross-checks
+and additions from Yale, XHIP and UCAC3. The Milky Way traces the density
+and colors of cataloged stars. The source is a visualization of observations.
+
+The [NASA Media Usage Guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+allow factual use of NASA imagery and textures in informational computer
+simulations. The SVS release lists no third-party copyright restriction on
+these two maps. Retain the source credit when distributing the adapted maps
+or rendered views. Do not imply NASA endorsement. Apsinaut supplies the
+display processing and exposure model.
+
+## Inputs and projection
+
+Both inputs are linear RGB half-float OpenEXR images, 4096 × 2048
+(0.087890625° per pixel). They use the celestial plate carrée projection
+in geocentric ICRF/J2000 axes. Right ascension increases leftward from
+0 h at the center to 12 h at the seam. Declination runs from +90° at
+the top to −90° at the bottom. These are directions at infinity with
+no distance or elevation datum. NASA filled two Gaia gaps using UCAC3.
+
+- [hiptyc_2020_4k.exr](https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004800/a004851/hiptyc_2020_4k.exr)
+  supplies the bright stars. For each pixel subtract 0.025 from the peak
+  channel, clamp at zero and scale all channels by the same ratio.
+  Keep the original resolution in `stars.png`.
+- [milkyway_2020_4k.exr](https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004800/a004851/milkyway_2020_4k.exr)
+  excludes the bright-star layer. Average 2 × 2 blocks in linear RGB
+  and scale by 0.24 for `milkyway.png` at 2048 × 1024.
+
+Both outputs average each polar row across right ascension and encode
+8-bit sRGB. The GPU decodes sRGB before filtering and shading.
+
+## Rebuild
+
+Run `uv run tools/build_sky.py` from the repository root. The
+[builder](../../tools/build_sky.py) caches the two inputs in
+`target/starmap/`, verifies their SHA-256 hashes and writes both PNGs.
+The simulator uses only the packaged PNGs.

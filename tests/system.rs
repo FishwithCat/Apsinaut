@@ -53,6 +53,17 @@ fn sky_from_all_observers() {
     assert!((4500..7500).contains(&bright(&moon, 640, 270, 130, 260, 80)));
     assert!(bright(&moon, 510, 270, 130, 260, 80) < 1200);
 
+    capture("milky-way", &["--utc", "2026-03-23T19:00:00Z"]);
+    let band = read("milky-way", "system/home.png");
+    // Altair (J2000 19h50m47s, +8°52′06″) projects to (52,468).
+    // Allow several pixels for the 4K map footprint and bilinear filtering.
+    assert!(bright(&band, 48, 464, 9, 9, 200) >= 5);
+    assert_eq!(bright(&home, 48, 464, 9, 9, 200), 0);
+    // Both strips clear Earth's limb. Require extended light on the left,
+    // well above the area covered by isolated stars or 8-bit rounding.
+    assert!(bright(&band, 0, 0, 300, 800, 30) > 160_000);
+    assert!(bright(&band, 980, 0, 300, 800, 30) < 20_000);
+
     capture("full", &["--utc", "2026-03-03T03:00:00Z"]);
     let full = read("full", "system/moon.png");
     // A nearly full lunar disk covers ~56k pixels. Allow for dark maria.

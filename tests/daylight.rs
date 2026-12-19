@@ -49,6 +49,22 @@ fn daylight_at_fixed_cameras() {
             }
             let image = image.to_luma8();
             assert_eq!(image.dimensions(), (1280, 800));
+            if view == "landed" && matches!(time, "noon" | "night") {
+                // Clear sky above the Wenchang horizon. Compare neighbors
+                // four pixels apart to exclude the smooth daylight gradient.
+                // 60 luma levels leaves ample room for GPU rounding.
+                let peaks = (0..240)
+                    .flat_map(|y| (0..1276).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        image.get_pixel(x, y)[0].saturating_sub(image.get_pixel(x + 4, y)[0]) > 60
+                    })
+                    .count();
+                if time == "night" {
+                    assert!(peaks > 100, "missing night stars");
+                } else {
+                    assert_eq!(peaks, 0, "stars visible in daylight");
+                }
+            }
             image.as_raw().iter().map(|&v| f64::from(v)).sum::<f64>() / (1280. * 800.)
         });
         // Wide margins in 8-bit luma tolerate GPU sampling differences.

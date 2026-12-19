@@ -6,6 +6,7 @@ to track the Moon or **S** to track the Sun. Press **Esc** to return.
 Use `cargo run -- --body moon` to [explore the Moon](#exploring-the-moon)
 and press **M** there to look back at Earth. Use `cargo run -- --body sun`
 to [orbit the Sun](#orbiting-the-sun).
+For a view of the [Milky Way](#seeing-the-milky-way), start at 19:00 UTC.
 
 Drag with the left mouse button to orbit and scroll to zoom. On Earth
 and the Moon, right-click to land or press **G** to descend at the current subpoint.
@@ -286,6 +287,34 @@ Earth with UTC approximating UT1 and zero polar motion. The Moon uses
 the pole, prime meridian and periodic terms from
 [NAIF PCK 00011](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc).
 
+### Seeing the Milky Way
+
+Keep the default Earth camera and start at the following instant, or
+press **]** sixteen times from the paused startup view.
+
+```sh
+cargo run -- --utc 2026-03-23T19:00:00Z --paused
+```
+
+![The Milky Way and its dust lanes to the left of Earth](docs/milky-way.png)
+
+At 18,500 km above 18° W, 14° S, look left of Earth for a band of
+starlight crossed by dark dust lanes. Altair is near the left edge,
+slightly below center. The [system test](tests/system.rs) checks its
+position and the contrast between the two sides of the sky.
+
+The background uses [NASA SVS Deep Star Maps 2020](assets/sky/NOTICE.md).
+Each viewing ray rotates into J2000 coordinates before sampling the bright
+stars and the Milky Way. The maps stay fixed as the observer moves through
+space. They omit stellar parallax and proper motion.
+
+Use the wide lens and natural lighting. Near Earth's surface the Milky
+Way fades through twilight, and atmospheric extinction dims it near the
+horizon. Solar glare and sunlit lunar ground also reduce visibility.
+Studio lighting retains a blue fill for terrain comparisons. The telescope
+exposes for the tracked body and suppresses both maps to avoid magnifying
+individual texels. These exposure choices approximate visibility.
+
 ### Scale, phases and occultations
 
 The [lighting plugin](src/lighting.rs) subtracts the active center and
@@ -308,8 +337,8 @@ Direct illumination uses the projected overlap of a uniform solar disk
 and each spherical blocker. The shader multiplies the visible fractions
 for multiple blockers, an approximation when their shadows overlap.
 Atmospheric scattering uses one eclipse sample
-at the midpoint of the visible path. Exposure, night fill, solar glare,
-the distant Earth limb and star field are illustrative. The model omits
+at the midpoint of the visible path. Exposure, night fill, solar glare
+and the distant Earth limb are illustrative. The model omits
 refraction, light travel time and terrain relief in cast eclipse shadows.
 
 ```sh
@@ -369,8 +398,9 @@ was dark above the sunlit slope at touchdown.
 The test compares broad brightness ranges across times. In `globe-dusk`
 it also checks the Atlantic west of Africa, where gray haze used to
 outline the ocean triangles. It does not validate absolute luminance.
-Single scattering leaves a dark band near
-the antisolar horizon at dusk, and the star fields are illustrative.
+Single scattering leaves a dark band near the antisolar horizon at dusk.
+At touchdown the daylight check detects stars over the water at night
+and verifies that they disappear at noon.
 See the [terrain credits](assets/earth/NOTICE.md) for rendered views.
 
 ## Landing anywhere on Earth
