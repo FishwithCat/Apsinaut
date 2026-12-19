@@ -6,10 +6,12 @@ mod light;
 mod thermal;
 
 use crate::{BodyId, SolarSystem, State, SurfaceFrame};
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 pub use light::{LightModel, LightPeak, LightSample};
 use std::f64::consts::PI;
-pub use thermal::{EMISSIVITY, ThermalModel};
+pub use thermal::{
+    CONDUCTIVITY_W_M_K, EMISSIVITY, SHELL_DEPTH_M, SPECIFIC_HEAT_J_KG_K, ThermalModel,
+};
 use thermal::{MIN_MASS_KG, Sphere};
 
 const EPOCH_S: f64 = 827_506_800.; // 2026-03-23 03:00 UTC since J2000 noon UTC
@@ -63,7 +65,19 @@ pub struct Sample {
     pub heat_flux_w_m2: f64,
     /// Heat flux integrated over the disk, before radiation losses.
     pub absorbed_power_w: f64,
+    /// Surface temperature in K (uniform temperature in the controls).
     pub temperature_k: f64,
+    /// Equals the surface temperature when there is no distinct core.
+    pub core_temperature_k: f64,
+    pub shell_mass_kg: f64,
+    pub core_mass_kg: f64,
+    /// Sensible energies relative to 0 K, excluding latent heat.
+    pub shell_energy_j: f64,
+    pub core_energy_j: f64,
+    /// Internal heat flow into the core, positive for a hotter shell.
+    pub conduction_w: f64,
+    /// Signed low-speed heat flow from air into the surface.
+    pub air_exchange_w: f64,
     pub radius_m: f64,
     /// Instantaneous rate of material removal, positive for decreasing mass.
     pub mass_loss_rate_kg_s: f64,
@@ -244,6 +258,8 @@ impl Flight {
         let earth = self.system.state(BodyId::Earth);
         let flow = atmosphere.flow(&self.system, self.particle);
         let heat = self.sphere.heat(&flow);
+        let core_mass_kg = self.sphere.core_mass_kg();
+        let shell_mass_kg = self.sphere.mass_kg - core_mass_kg;
         Sample {
             elapsed_s: self.elapsed_s,
             height_m: self.height_m(),
@@ -258,6 +274,13 @@ impl Flight {
             heat_flux_w_m2: heat.flux_w_m2,
             absorbed_power_w: heat.absorbed_w,
             temperature_k: self.sphere.temperature_k,
+            core_temperature_k: self.sphere.core_temperature_k,
+            shell_mass_kg,
+            core_mass_kg,
+            shell_energy_j: shell_mass_kg * SPECIFIC_HEAT_J_KG_K * self.sphere.temperature_k,
+            core_energy_j: core_mass_kg * SPECIFIC_HEAT_J_KG_K * self.sphere.core_temperature_k,
+            conduction_w: self.sphere.conduction_w(),
+            air_exchange_w: heat.air_exchange_w,
             radius_m: self.sphere.radius_m(),
             mass_loss_rate_kg_s: self.sphere.mass_loss_kg_s(heat.net_w),
             event,
@@ -273,12 +296,21 @@ impl Flight {
         end.advance(dt);
 
         let p1 = self.particle;
-        let stage = |v: DVec3, a: DVec3, power_w: f64, time: f64| {
+        // Integrate external energy (J) and core temperature (K) with
+        // identical RK weights. Surface energy follows by conservation.
+        let rates = |system: &SolarSystem, particle, sphere: Sphere| {
+            let (a, power_w) = rates(system, particle, sphere);
+            (a, DVec2::new(power_w, sphere.core_rate_k_s()))
+        };
+        let stage = |v: DVec3, a: DVec3, thermal: DVec2, time: f64| {
             let particle = State {
                 position_m: p1.position_m + v * time,
                 velocity_m_s: p1.velocity_m_s + a * time,
             };
-            (particle, self.sphere.with_energy(power_w * time))
+            (
+                particle,
+                self.sphere.with_energy(thermal.x * time, thermal.y * time),
+            )
         };
         let (a1, w1) = rates(&self.system, p1, self.sphere);
         let (p2, s2) = stage(p1.velocity_m_s, a1, w1, dt / 2.);

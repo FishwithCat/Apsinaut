@@ -210,6 +210,7 @@ cargo run -p apsinaut-physics --example meteor_entry -- --heating-only > heating
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
 cargo run -p apsinaut-physics --example meteor_entry -- --light-curve > light.csv
 cargo run -p apsinaut-physics --example meteor_entry -- --light-curve=speed > speed.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --two-temperature --light-curve > layers.csv
 ```
 
 `--no-thermal` reproduces Phase 1. `--heating-only` holds mass fixed while
@@ -230,7 +231,7 @@ height. It uses the same synthetic 1% efficiency as playback.
 `--light-curve=speed` reduces efficiency as airspeed falls. Both
 [relative light curves](doc/METEOR_REALISM_PLAN.md#phase-4--derive-a-light-curve-from-telemetry)
 leave the trajectory unchanged. Playback uses the constant curve for gas
-and wake light. The rock reflects light and emits from its uniform
+and wake light. The rock reflects light and emits from its surface
 temperature using three visible graybody bands.
 
 Replay the default trajectory in Bevy or integrate the same case live.
@@ -241,9 +242,19 @@ cargo run -- --offline --meteor-live
 cargo run -- --offline --capture-meteor
 ```
 
+Add `--two-temperature` to any of these commands to heat a 2 mm shell,
+conduct heat into the core and cool the surface as the body slows.
+The default keeps a uniform temperature. In both cases `temperature_k`
+is the surface value. The two-temperature example appends the core
+temperature, layer masses and energies, conduction and air exchange.
+Compare `target/meteor-two-temperature/20s-natural.png` with the control
+in `target/meteor`. Each capture's `cooling.csv` reports when the gas
+and surface separately fall below 2 kW. The [Phase 8 measurements](doc/METEOR_REALISM_PLAN.md#phase-8-measurements)
+explain the synthetic threshold and the limits of the wind tunnel comparison.
+
 Both interactive modes use a tracking camera and show elapsed time, height,
-dynamic pressure, temperature and mass in the title. Use **P** to pause or
-resume, **[** and **]** to move one second, **−** and **=** to change rate,
+dynamic pressure, surface and core temperatures and mass in the title.
+Use **P** to pause or resume, **[** and **]** to move one second, **−** and **=** to change rate,
 and **R** to return to entry. Reset preserves pause and rate. Add `--paused`
 to start at the first sample. Press **L** to switch from studio light to the
 nighttime Sun geometry. The scenario fixes Earth and UTC. Run `--land`

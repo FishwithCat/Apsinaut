@@ -1,6 +1,6 @@
 //! Fixed-time driver. No camera, terrain, lighting or window resources.
 pub mod entry;
-use apsinaut_physics::SolarSystem;
+use apsinaut_physics::{SolarSystem, meteor_entry::ThermalModel};
 use bevy::prelude::*;
 use chrono::DateTime;
 
@@ -46,8 +46,8 @@ impl SimulationClock {
         })
     }
 
-    pub fn start_entry(&mut self, live: bool) {
-        let entry = entry::Timeline::new(live);
+    pub fn start_entry(&mut self, live: bool, model: ThermalModel) {
+        let entry = entry::Timeline::new(live, model);
         self.current = entry.system(1.);
         self.previous = self.current;
         self.entry = Some(Box::new(entry));

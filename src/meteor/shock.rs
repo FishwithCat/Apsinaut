@@ -98,10 +98,11 @@ pub(super) fn mesh() -> Mesh {
 mod tests {
     use super::*;
     use crate::simulation::entry::Timeline;
+    use apsinaut_physics::meteor_entry::ThermalModel;
 
     #[test]
     fn visibility_requires_both_dense_air_and_speed() {
-        let mut p = Timeline::new(false).point(6.65625);
+        let mut p = Timeline::new(false, ThermalModel::Ablation).point(6.65625);
         let peak = Shock::new(p);
         assert_eq!(peak.visibility, 1.);
         // Unit-vector roundoff after normalization in f64.
@@ -135,7 +136,7 @@ mod tests {
             .unwrap()
             .as_float3()
             .unwrap();
-        let mut p = Timeline::new(false).point(5.);
+        let mut p = Timeline::new(false, ThermalModel::Ablation).point(5.);
         p.air_relative_velocity_m_s = DVec3::X * 20_000.;
         let gap = Shock::new(p).gap_r as f32;
         // Move all sheets to the innermost possible boundary. Each face

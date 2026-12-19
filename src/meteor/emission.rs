@@ -43,7 +43,7 @@ impl Emission {
     pub fn new(point: DisplayPoint, gas_scale: f64) -> Self {
         const SURFACE_UNIT_W_M2: f64 = 5_000.;
         const GAS_UNIT_W: f64 = 50e6;
-        let bands = visible_exitance(point.temperature_k);
+        let bands = visible_exitance(point.surface_temperature_k);
         let light = point.light;
         let tint = gas_tint(light.loss_proxy_w, light.ejecta_power_w);
         let gas_w = gas_scale * light.optical_proxy_w;
@@ -63,6 +63,7 @@ impl Emission {
 mod tests {
     use super::*;
     use crate::simulation::entry::Timeline;
+    use apsinaut_physics::meteor_entry::ThermalModel;
 
     #[test]
     fn visible_bands_and_persistent_incandescence() {
@@ -76,13 +77,13 @@ mod tests {
                 < 0.01
         );
         assert!(visible_exitance(250.).cmplt(bands).all());
-        let mut p = Timeline::new(false).point(9.);
+        let mut p = Timeline::new(false, ThermalModel::Ablation).point(9.);
         let hot = Emission::new(p, 1.);
-        p.temperature_k = 250.;
+        p.surface_temperature_k = 250.;
         let cold = Emission::new(p, 1.);
         assert_eq!(hot.head, cold.head);
         assert_eq!(hot.wake_w, cold.wake_w);
-        p.temperature_k = 2000.;
+        p.surface_temperature_k = 2000.;
         p.light.loss_proxy_w = 0.;
         p.light.ejecta_power_w = 0.;
         p.light.optical_proxy_w = 0.;
@@ -95,7 +96,7 @@ mod tests {
 
     #[test]
     fn power_split_preserves_the_unclamped_curve() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         for t in [0., 5., 6.65625, 9., 20.] {
             let p = replay.point(t);
             let light = Emission::new(p, 1.);

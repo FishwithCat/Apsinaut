@@ -16,7 +16,8 @@ pub struct DisplayPoint {
     pub elapsed_s: f64,
     pub height_m: f64,
     pub pressure_pa: f64,
-    pub temperature_k: f64,
+    pub surface_temperature_k: f64,
+    pub core_temperature_k: f64,
     pub mass_kg: f64,
     pub mass_loss_rate_kg_s: f64,
     pub radius_m: f64,
@@ -56,6 +57,7 @@ struct Live {
 }
 
 pub struct Timeline {
+    pub model: ThermalModel,
     records: Vec<Record>,
     live: Option<Live>,
     previous_s: f64,
@@ -64,8 +66,8 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub fn new(live: bool) -> Self {
-        let flight = Entry::new(Atmosphere::Exponential, ThermalModel::Ablation);
+    pub fn new(live: bool, model: ThermalModel) -> Self {
+        let flight = Entry::new(Atmosphere::Exponential, model);
         let mut records = Vec::new();
         let live = if live {
             Record::append(&mut records, flight.frame());
@@ -80,6 +82,7 @@ impl Timeline {
             None
         };
         Self {
+            model,
             records,
             live,
             previous_s: 0.,
@@ -217,7 +220,8 @@ impl Timeline {
             elapsed_s: seconds,
             height_m: mix(s.height_m, t.height_m),
             pressure_pa: mix(s.dynamic_pressure_pa, t.dynamic_pressure_pa),
-            temperature_k: mix(s.temperature_k, t.temperature_k),
+            surface_temperature_k: mix(s.temperature_k, t.temperature_k),
+            core_temperature_k: mix(s.core_temperature_k, t.core_temperature_k),
             mass_kg: mix(s.mass_kg, t.mass_kg),
             mass_loss_rate_kg_s: mix(s.mass_loss_rate_kg_s, t.mass_loss_rate_kg_s),
             radius_m: mix(s.radius_m, t.radius_m),
@@ -248,7 +252,7 @@ mod tests {
 
     #[test]
     fn recording_matches_every_telemetry_row_and_refined_endpoint() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let mut max_error = 0_f64;
         let mut count = 0;
         let mut light = None;
@@ -267,7 +271,8 @@ mod tests {
             assert_eq!(p.height_m, s.height_m);
             assert_eq!(p.mass_kg, s.mass_kg);
             assert_eq!(p.mass_loss_rate_kg_s, s.mass_loss_rate_kg_s);
-            assert_eq!(p.temperature_k, s.temperature_k);
+            assert_eq!(p.surface_temperature_k, s.temperature_k);
+            assert_eq!(p.core_temperature_k, s.core_temperature_k);
             assert_eq!(p.event, s.event);
             assert_eq!(p.radius_m, s.radius_m);
             assert_eq!(p.flux_w_m2, s.heat_flux_w_m2);
@@ -304,7 +309,7 @@ mod tests {
 
     #[test]
     fn fractional_seek_integrates_only_the_visible_part_of_the_interval() {
-        let mut live = Timeline::new(true);
+        let mut live = Timeline::new(true, ThermalModel::Ablation);
         live.seek(9.);
         let peak = live.point(9.).light.peak;
         let left = live.point(peak.elapsed_s - STEP_S).light;
@@ -327,14 +332,20 @@ mod tests {
 
     #[test]
     fn fixed_clock_live_rates_pause_and_rewind_reproduce_recording() {
-        let reference = Timeline::new(false);
+        for model in [ThermalModel::Ablation, ThermalModel::TwoTemperature] {
+            check_live_rates(model);
+        }
+    }
+
+    fn check_live_rates(model: ThermalModel) {
+        let reference = Timeline::new(false, model);
         let mut app = App::new();
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
         app.insert_resource(fixed).add_plugins(DynamicsPlugin);
         for (rate, ticks) in [(0, 600), (1, 60), (2, 10), (3, 1), (4, 1)] {
             let mut clock = SimulationClock::at(crate::earth::BODY.start_utc, false).unwrap();
-            clock.start_entry(true);
+            clock.start_entry(true, model);
             clock.change_rate(rate);
             app.insert_resource(clock);
             for _ in 0..ticks {
@@ -371,8 +382,8 @@ mod tests {
 
     #[test]
     fn fastest_tick_stops_at_the_same_endpoint_and_interpolates_in_history() {
-        let mut replay = Timeline::new(false);
-        let mut live = Timeline::new(true);
+        let mut replay = Timeline::new(false, ThermalModel::Ablation);
+        let mut live = Timeline::new(true, ThermalModel::Ablation);
         for timeline in [&mut replay, &mut live] {
             // One 3600× tick spans the entire flight. The next tick holds
             // the final frame so overstep interpolation cannot loop it.

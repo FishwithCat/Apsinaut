@@ -1,10 +1,12 @@
 //! Fixed Earth entry shots, isolated from other captures and DEM caches.
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-#[test]
-#[ignore = "requires a graphics adapter with Bevy render support"]
-fn fixed_exposure_layers_and_sphere_crossing() {
-    let root = Path::new("target").join(format!("meteor-test-{}", std::process::id()));
+fn capture(folder: &str, options: &[&str]) -> PathBuf {
+    let root = Path::new("target").join(format!("{folder}-test-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     assert!(
         Command::new(env!("CARGO_BIN_EXE_apsinaut"))
@@ -13,11 +15,45 @@ fn fixed_exposure_layers_and_sphere_crossing() {
             .env("APSINAUT_DEM_CACHE", "target/empty-dem")
             .env_remove("APSINAUT_BASE_GLOBE")
             .args(["--offline", "--capture-meteor"])
+            .args(options)
             .status()
             .unwrap()
             .success()
     );
-    let dir = root.join("target/meteor");
+    root.join("target").join(folder)
+}
+
+#[test]
+#[ignore = "requires a graphics adapter with Bevy render support"]
+fn two_temperature_surface_fades_in_shadow() {
+    let dir = capture("meteor-two-temperature", &["--two-temperature"]);
+    let center_red = |name: &str| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .to_rgb8()
+            .get_pixel(751, 475)[0]
+    };
+    // Same dark-side center probe as the control. Allow 10 sRGB codes
+    // for the background and require the earlier glow to exceed half scale.
+    assert!(center_red("12s-natural") > 128);
+    assert!(center_red("20s-natural") < 10);
+    assert!(center_red("late-natural") < 10);
+    assert!(center_red("20s") > 50); // The studio key still lights the rock.
+    let summary = fs::read_to_string(dir.join("cooling.csv")).unwrap();
+    let mut rows = summary.lines().skip(1);
+    for (source, expected) in [("gas", 26.4140625), ("surface", 14.0859375)] {
+        let fields: Vec<_> = rows.next().unwrap().split(',').collect();
+        assert_eq!(fields[0], "TwoTemperature");
+        assert_eq!(&fields[5..8], &[source, "2000", "true"]);
+        // Allow one accepted sample for the downward threshold crossing.
+        assert!((fields[8].parse::<f64>().unwrap() - expected).abs() <= 1. / 128.);
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter with Bevy render support"]
+fn fixed_exposure_layers_and_sphere_crossing() {
+    let dir = capture("meteor", &[]);
     let reference = fs::read_to_string(dir.join("optical.csv")).unwrap();
     let optical_fields: Vec<_> = reference.lines().nth(1).unwrap().split(',').collect();
     let read = |name: &str, elapsed: f64| {

@@ -278,6 +278,12 @@ fn prepare(
         Capture::System(_) => ("system", None),
         Capture::Aurora => ("aurora", None),
         Capture::Daylight => ("daylight", None),
+        Capture::Meteor
+            if clock.entry().unwrap().model
+                == apsinaut_physics::meteor_entry::ThermalModel::TwoTemperature =>
+        {
+            ("meteor-two-temperature", None)
+        }
         Capture::Meteor => ("meteor", None),
         Capture::Landing(_) => ("landing", None),
         Capture::LandingVideo(_) => ("landing", Some("landing")),

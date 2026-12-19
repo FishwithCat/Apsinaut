@@ -149,7 +149,9 @@ fn run_to_sphere(atmosphere: Atmosphere, model: ThermalModel, step_s: f64) -> Ve
         assert_eq!(sample.elapsed_s, i as f64 * step_s); // exact dyadic steps
         assert!(sample.height_m > 0.);
     }
-    if model == ThermalModel::Ablation && matches!(atmosphere, Atmosphere::Exponential) {
+    if matches!(model, ThermalModel::Ablation | ThermalModel::TwoTemperature)
+        && matches!(atmosphere, Atmosphere::Exponential)
+    {
         check_ablation(&run);
     } else {
         assert!(run.iter().all(|s| s.mass_kg == MASS_KG
@@ -188,7 +190,12 @@ fn check_ablation(run: &[Sample]) {
         assert!((volume * BULK_DENSITY_KG_M3 / s.mass_kg - 1.).abs() < 1e-12);
         let drag = s.dynamic_pressure_pa * CD * disk / s.mass_kg;
         assert!((s.drag_acceleration_m_s2 / drag - 1.).abs() < 1e-12);
-        assert!((s.absorbed_power_w / (disk * s.heat_flux_w_m2) - 1.).abs() < 1e-12);
+        if s.heat_flux_w_m2 == 0. {
+            assert_eq!(s.absorbed_power_w, 0.);
+        } else {
+            check_relative(s.absorbed_power_w, disk * s.heat_flux_w_m2);
+        }
+        check_relative(s.shell_mass_kg + s.core_mass_kg, s.mass_kg);
     }
 }
 
@@ -215,6 +222,7 @@ fn check_convergence(atmosphere: Atmosphere, model: ThermalModel) {
     let mut max_height_diff: f64 = 0.;
     let mut max_speed_diff: f64 = 0.;
     let mut max_temp_diff: f64 = 0.;
+    let mut max_core_diff: f64 = 0.;
     let mut max_mass_diff: f64 = 0.;
     // Compare only shared grid times. The two refined endpoints need
     // not be simultaneous, so compare their times separately below.
@@ -224,6 +232,7 @@ fn check_convergence(atmosphere: Atmosphere, model: ThermalModel) {
         }
         assert_eq!(a.elapsed_s, b.elapsed_s); // exact dyadic steps
         max_temp_diff = max_temp_diff.max((a.temperature_k - b.temperature_k).abs());
+        max_core_diff = max_core_diff.max((a.core_temperature_k - b.core_temperature_k).abs());
         max_mass_diff = max_mass_diff.max((a.mass_kg - b.mass_kg).abs());
         max_height_diff = max_height_diff.max((a.height_m - b.height_m).abs());
         max_speed_diff =
@@ -242,12 +251,32 @@ fn check_convergence(atmosphere: Atmosphere, model: ThermalModel) {
         let (m1, m2) = (coarse.last().unwrap().mass_kg, fine.last().unwrap().mass_kg);
         let error = (k1 / k2 - 1.).abs();
         eprintln!(
-            "max differences {max_temp_diff:e} K, {max_mass_diff:e} kg; peaks {k1} and {k2} K (relative {error:e}); final masses {m1} and {m2} kg"
+            "max differences {max_temp_diff:e} K surface, {max_core_diff:e} K core, {max_mass_diff:e} kg; peaks {k1} and {k2} K (relative {error:e}); final masses {m1} and {m2} kg"
         );
         // Require three significant figures for peak temperature and
         // remaining mass. The capped peak alone cannot detect timing drift.
         assert!(k1 > 250. && error < 1e-3);
         assert!(max_temp_diff / k2 < 1e-3);
+        assert!(max_core_diff / fine.last().unwrap().core_temperature_k < 1e-3);
+        if model == ThermalModel::TwoTemperature {
+            // Check onset and cessation timing to within the 0.01 s event budget.
+            let active = |run: &[Sample]| {
+                let mut times = run.iter().filter(|s| s.mass_loss_rate_kg_s > 0.);
+                (
+                    times.next().unwrap().elapsed_s,
+                    times.next_back().unwrap().elapsed_s,
+                )
+            };
+            let (a, b) = active(&coarse);
+            let (c, d) = active(&fine);
+            assert!((a - c).abs() < 0.01 && (b - d).abs() < 0.01);
+            for s in [&coarse, &fine].map(|run| run.last().unwrap()) {
+                eprintln!(
+                    "crossing surface {} K, core {} K",
+                    s.temperature_k, s.core_temperature_k
+                );
+            }
+        }
         assert!(max_mass_diff / m2 < 1e-3);
         assert!((m1 / m2 - 1.).abs() < 1e-3);
     } else {
@@ -316,7 +345,7 @@ fn radiation_alone_approaches_background_from_both_sides() {
         for _ in 0..5_000 {
             let heat = sphere.heat(&vacuum);
             assert_eq!(heat.flux_w_m2, 0.);
-            let next = sphere.with_energy(heat.net_w * 1_000.);
+            let next = sphere.with_energy(heat.net_w * 1_000., 0.);
             assert!((next.temperature_k - 220.).abs() <= (sphere.temperature_k - 220.).abs());
             assert_eq!(next.mass_kg, MASS_KG);
             sphere = next;
@@ -335,11 +364,11 @@ fn only_surplus_energy_ablates_and_cooling_does_not_restore_mass() {
     sphere.mass_kg = 10.;
     sphere.temperature_k = 1_900.;
     // Of 9 MJ, 1 MJ warms 10 kg by 100 K. Exactly 8 MJ removes 1 kg.
-    let hot = sphere.with_energy(9_000_000.);
+    let hot = sphere.with_energy(9_000_000., 0.);
     assert_eq!(hot.temperature_k, 2_000.);
     assert_eq!(hot.mass_kg, 9.);
     assert_eq!(hot.mass_loss_kg_s(4_000_000.), 0.5);
-    let cool = hot.with_energy(-900_000.);
+    let cool = hot.with_energy(-900_000., 0.);
     assert_eq!(cool.temperature_k, 1_900.);
     assert_eq!(cool.mass_kg, hot.mass_kg);
     assert_eq!(cool.mass_loss_kg_s(4_000_000.), 0.);
@@ -347,7 +376,13 @@ fn only_surplus_energy_ablates_and_cooling_does_not_restore_mass() {
 
 #[test]
 fn minimum_mass_stops_with_one_refined_sample() {
-    let mut flight = Flight::initial(ThermalModel::Ablation);
+    for model in [ThermalModel::Ablation, ThermalModel::TwoTemperature] {
+        check_minimum_mass(model);
+    }
+}
+
+fn check_minimum_mass(model: ThermalModel) {
+    let mut flight = Flight::initial(model);
     let earth = flight.system.state(BodyId::Earth);
     let up = (flight.particle.position_m - earth.position_m).normalize();
     flight.particle.position_m -= up * 70_000.;
@@ -516,8 +551,19 @@ fn light_integrates_the_shortened_last_interval_and_retains_the_peak() {
 
 #[test]
 fn light_curve_convergence() {
-    let coarse = run_to_sphere(Atmosphere::Exponential, ThermalModel::Ablation, STEP_S);
-    let fine = run_to_sphere(Atmosphere::Exponential, ThermalModel::Ablation, STEP_S / 2.);
+    for thermal in [ThermalModel::Ablation, ThermalModel::TwoTemperature] {
+        check_light_curves(thermal);
+    }
+}
+
+#[test]
+fn two_temperature_step_convergence() {
+    check_convergence(Atmosphere::Exponential, ThermalModel::TwoTemperature);
+}
+
+fn check_light_curves(thermal: ThermalModel) {
+    let coarse = run_to_sphere(Atmosphere::Exponential, thermal, STEP_S);
+    let fine = run_to_sphere(Atmosphere::Exponential, thermal, STEP_S / 2.);
     for model in [LightModel::BASELINE, LightModel::SpeedDependent] {
         let curve = |run: &[Sample]| -> Vec<_> {
             run.iter()
@@ -543,7 +589,7 @@ fn light_curve_convergence() {
                 max_energy_delta_j.max((p.optical_energy_j - q.optical_energy_j).abs());
         }
         eprintln!(
-            "{model:?} peaks {:?}, {:?}, energies {} and {} J, relative changes {peak_delta:e}, {energy_delta:e}, max common relative power difference {max_power_delta:e}, max common energy difference {max_energy_delta_j:e} J",
+            "{thermal:?} {model:?} peaks {:?}, {:?}, energies {} and {} J, relative changes {peak_delta:e}, {energy_delta:e}, max common relative power difference {max_power_delta:e}, max common energy difference {max_energy_delta_j:e} J",
             last.peak, refined.peak, last.optical_energy_j, refined.optical_energy_j
         );
         // Phase 4 flags changes over 1%. Scale cumulative deviations by
@@ -552,7 +598,7 @@ fn light_curve_convergence() {
         assert!(max_energy_delta_j < 0.01 * refined.optical_energy_j);
         assert!(peak_delta.abs() < 0.01 && energy_delta.abs() < 0.01);
         assert!((last.peak.elapsed_s - refined.peak.elapsed_s).abs() <= STEP_S);
-        if matches!(model, LightModel::Constant(_)) {
+        if thermal == ThermalModel::Ablation && matches!(model, LightModel::Constant(_)) {
             // One coarse step and 0.1% for the sampled baseline. At 9 s
             // use half the last reported digit of the rounded 2.71 GW.
             assert!((last.peak.elapsed_s - 6.65625).abs() <= STEP_S);

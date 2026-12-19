@@ -11,6 +11,9 @@ use crate::{
     },
     view::{METEOR_EXPOSURE_EV, Orbit},
 };
+use apsinaut_physics::meteor_entry::{
+    CONDUCTIVITY_W_M_K, EMISSIVITY, SHELL_DEPTH_M, SPECIFIC_HEAT_J_KG_K, ThermalModel,
+};
 use bevy::{
     camera::{RenderTarget, visibility::RenderLayers},
     prelude::*,
@@ -33,29 +36,56 @@ pub(super) struct Shot {
     pub linear: bool,
 }
 
-const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m,wake_parcels,wake_grains,wake_emitted_w";
+const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m,wake_parcels,wake_grains,wake_emitted_w,core_temperature_k,thermal_model,gas_emitted_w";
 
-fn write_flow(file: &mut impl Write, entry: &Timeline, point: DisplayPoint) {
+fn write_flow(file: &mut impl Write, entry: &Timeline, point: DisplayPoint, head_w: f64) -> f64 {
     let wake = WakeLight::sample(entry, point.elapsed_s);
     let [x, y, z] = point.air_relative_velocity_m_s.to_array();
     let shock = Shock::new(point);
+    let gas_emitted_w = head_w * shock.visibility + wake.power_w;
     writeln!(
         file,
-        "{x},{y},{z},{},{},{},{},{},{},{}",
+        "{x},{y},{z},{},{},{},{},{},{},{},{},{:?},{gas_emitted_w}",
         point.density_kg_m3,
         shock.visibility,
         shock.gap_r * point.radius_m,
         shock.thickness_r * point.radius_m,
         wake.parcels,
         wake.grains,
-        wake.power_w
+        wake.power_w,
+        point.core_temperature_k,
+        entry.model,
     )
     .unwrap();
+    gas_emitted_w
+}
+
+// Diagnostic only. Record the first sample below threshold after the
+// last detection, so neither initial darkness nor a temporary dip counts.
+const THRESHOLD_W: f64 = 2_000.;
+
+#[derive(Default)]
+struct Detection {
+    seen: bool,
+    faded_s: Option<f64>,
+}
+
+impl Detection {
+    fn sample(&mut self, t: f64, power_w: f64) {
+        if power_w >= THRESHOLD_W {
+            self.seen = true;
+            self.faded_s = None;
+        } else if self.seen && self.faded_s.is_none() {
+            self.faded_s = Some(t);
+        }
+    }
 }
 
 fn write_curve(entry: &Timeline, directory: &Path) {
     let mut curve = BufWriter::new(File::create(directory.join("light.csv")).unwrap());
     writeln!(curve, "elapsed_s,height_m,temperature_k,radius_m,efficiency,optical_proxy_w,optical_energy_j,surface_w,head_w,wake_w,{FLOW_COLUMNS}").unwrap();
+    let mut gas = Detection::default();
+    let mut surface = Detection::default();
     for t in entry.sample_times() {
         let p = entry.point(t);
         let light = Emission::new(p, 1.);
@@ -63,7 +93,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
             curve,
             "{t},{},{},{},{},{},{},{},{},{},",
             p.height_m,
-            p.temperature_k,
+            p.surface_temperature_k,
             p.radius_m,
             p.light.efficiency,
             p.light.optical_proxy_w,
@@ -73,9 +103,22 @@ fn write_curve(entry: &Timeline, directory: &Path) {
             light.wake_w
         )
         .unwrap();
-        write_flow(&mut curve, entry, p);
+        let gas_emitted_w = write_flow(&mut curve, entry, p, light.head_w);
+        gas.sample(t, gas_emitted_w);
+        surface.sample(t, light.surface_w);
     }
     curve.flush().unwrap();
+    let mut summary = File::create(directory.join("cooling.csv")).unwrap();
+    let (depth, conductivity) = if entry.model == ThermalModel::TwoTemperature {
+        (SHELL_DEPTH_M, CONDUCTIVITY_W_M_K)
+    } else {
+        (0., 0.)
+    };
+    writeln!(summary, "thermal_model,shell_depth_m,conductivity_w_m_k,specific_heat_j_kg_k,emissivity,source,threshold_w,detected,below_elapsed_s").unwrap();
+    for (source, detection) in [("gas", gas), ("surface", surface)] {
+        let below = detection.faded_s.map(|s| s.to_string()).unwrap_or_default();
+        writeln!(summary, "{:?},{depth},{conductivity},{SPECIFIC_HEAT_J_KG_K},{EMISSIVITY},{source},{THRESHOLD_W},{},{below}", entry.model, detection.seen).unwrap();
+    }
 }
 
 pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
@@ -243,7 +286,7 @@ impl Shot {
             point.height_m,
             point.pressure_pa,
             point.mass_kg,
-            point.temperature_k,
+            point.surface_temperature_k,
             surface.status,
             surface.ground_m,
             point.radius_m,
@@ -260,7 +303,7 @@ impl Shot {
             self.view.layer, self.view.angle, self.studio, self.view.bloom
         )
         .unwrap();
-        write_flow(&mut file, entry, point);
+        write_flow(&mut file, entry, point, light.head_w);
     }
 
     // Read the actual linear attachment, including MSAA resolve and depth.

@@ -241,12 +241,13 @@ pub(super) fn draw(
 mod tests {
     use super::*;
     use apsinaut_physics::meteor_entry::STEP_S;
+    use apsinaut_physics::meteor_entry::ThermalModel;
 
     const PEAK_S: f64 = 6.65625;
 
     #[test]
     fn isolated_deposits_fade_and_expire() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let pulse = history(&replay, PEAK_S);
         for kind in [Kind::Gas, Kind::Grain] {
             let p = pulse.iter().find(|p| p.kind == kind).unwrap();
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn partial_and_refined_segments_preserve_the_deposit() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let end = replay.capture_times()[2];
         let last = replay.sample_times().rev().nth(1).unwrap();
         for (start, stop) in [(PEAK_S - STEP_S, PEAK_S), (last, end)] {
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn live_clock_rates_reproduce_recorded_parcels() {
-        let expected = history(&Timeline::new(false), PEAK_S);
+        let expected = history(&Timeline::new(false, ThermalModel::Ablation), PEAK_S);
         let mut app = App::new();
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
@@ -305,7 +306,7 @@ mod tests {
             .add_plugins(crate::simulation::DynamicsPlugin);
         for rate in 0..5 {
             let mut clock = SimulationClock::at(BODY.start_utc, false).unwrap();
-            clock.start_entry(true);
+            clock.start_entry(true, ThermalModel::Ablation);
             clock.change_rate(rate);
             let tick_s = f64::from(clock.rate()) / 64.;
             app.insert_resource(clock);
@@ -324,9 +325,9 @@ mod tests {
 
     #[test]
     fn rewind_and_pause_restore_the_same_window() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let mut clock = SimulationClock::at(BODY.start_utc, false).unwrap();
-        clock.start_entry(true);
+        clock.start_entry(true, ThermalModel::Ablation);
         let t = PEAK_S - 0.00123;
         let expected = history(&replay, t);
         assert!(
@@ -356,7 +357,7 @@ mod tests {
 
     #[test]
     fn wake_energy_across_render_rates() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let end = replay.capture_times()[2];
         let deposited = replay.point(end).light.optical_energy_j * WAKE_FRACTION;
         let mut energies = vec![];

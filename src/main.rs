@@ -12,6 +12,7 @@ mod sun;
 mod terrain;
 mod view;
 
+use apsinaut_physics::meteor_entry::ThermalModel;
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
@@ -89,6 +90,11 @@ fn main() -> AppExit {
         .map(String::as_str)
         .find(|v| matches!(*v, "--meteor" | "--meteor-live" | "--capture-meteor"));
     let meteor = meteor_mode.is_some();
+    let two_temperature = args.iter().any(|v| v == "--two-temperature");
+    if two_temperature && !meteor {
+        eprintln!("--two-temperature requires --meteor, --meteor-live or --capture-meteor");
+        return AppExit::error();
+    }
     let modes = args.iter().filter(|v| {
         v.starts_with("--capture-") || matches!(v.as_str(), "--meteor" | "--meteor-live")
     });
@@ -112,7 +118,12 @@ fn main() -> AppExit {
         }
     };
     if let Some(mode) = meteor_mode {
-        clock.start_entry(mode == "--meteor-live");
+        let model = if two_temperature {
+            ThermalModel::TwoTemperature
+        } else {
+            ThermalModel::Ablation
+        };
+        clock.start_entry(mode == "--meteor-live", model);
     }
     let studio = meteor || args.iter().any(|v| v == "--studio");
     let daylight = matches!(capture, Some(capture::Capture::Daylight));

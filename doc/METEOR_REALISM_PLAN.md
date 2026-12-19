@@ -1,9 +1,9 @@
 # Meteor light, wake and cooling
 
-**Status** — Phases 4–7 are implemented. The [Phase 3 flight](PLAN.md)
+**Status** — Phases 4–8 are implemented. The [Phase 3 flight](PLAN.md)
 now drives separate graybody, gas and wake signals at fixed exposure.
-Phase 8 remains proposed. This is a physically motivated visualization
-without observational calibration.
+Phase 8 adds opt-in surface and core cooling. This is a physically
+motivated visualization without observational calibration.
 
 The tracking camera should show a cold, faceted body entering the atmosphere,
 a compact luminous region forming around its leading face, a wake that fades
@@ -22,7 +22,7 @@ Use the [synthetic Earth case](PLAN.md#reproducible-starting-case) at
 2026-03-23 03:00 UTC, 0° E, 0° N, 120 km, 20 km/s eastward at 45° below
 horizontal. Keep the 1 m sphere, exponential atmosphere, ablation and
 1/128 s RK4 step. The first command reproduces the flight. The second now captures the
-Phase 7 rendering of that flight.
+uniform control rendering of that flight.
 
 ```sh
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
@@ -475,21 +475,21 @@ curve columns also matched at every sample.
 
 ## Phase 8 — Model surface and core cooling
 
-- [ ] Add an opt-in two-temperature model in [thermal.rs](../physics/src/meteor_entry/thermal.rs).
+- [x] Add an opt-in two-temperature model in [thermal.rs](../physics/src/meteor_entry/thermal.rs).
   Keep the uniform model as a control. Define shell thickness, conductivity,
   heat capacities, emissivity and their sources or synthetic ranges.
   Track shell and core masses and thermal energies as the sphere shrinks.
-- [ ] Apply aerodynamic heating, radiation and ablation at the surface.
+- [x] Apply aerodynamic heating, radiation and ablation at the surface.
   Exchange `G × (T_surface − T_core)` watts internally with equal and
   opposite signs, where `G` is conductance in W/K. Account for sensible
   heat carried away by ejecta and energy transferred as the shell recedes
   into the core. Handle a vanishing core and the existing mass cutoff.
-- [ ] Specify a low-speed heat exchange law with ambient air temperature
+- [x] Specify a low-speed heat exchange law with ambient air temperature
   and a smooth transition out of the hypersonic approximation. Check
   sensitivity to shell thickness and conductance against available
   [ground-test temperature measurements](https://www.sciencedirect.com/science/article/abs/pii/S0019103523004463).
   Record the limits of extrapolating those tests to a meter-scale body.
-- [ ] Store both temperatures in checkpoints and telemetry. Drive rock
+- [x] Store both temperatures in checkpoints and telemetry. Drive rock
   emission from the surface. Report when gas emission and residual
   incandescence separately fall below a documented detection threshold.
   Do not force a cold endpoint or a fixed dark-flight altitude.
@@ -505,6 +505,186 @@ mass, light curve and endpoint time. Start with 1% for nonzero thermal and
 optical peaks and 0.01 s for event times. Reduce the internal step if
 the fastest thermal timescale is unresolved. Record new results alongside
 the uniform control before changing defaults.
+
+### Running the two-temperature case
+
+```sh
+cargo run -p apsinaut-physics --example meteor_entry -- --two-temperature --light-curve > layers.csv
+cargo run -- --offline --meteor-live --two-temperature
+cargo run -- --offline --capture-meteor --two-temperature
+cargo test -p apsinaut-physics meteor_entry -- --nocapture
+```
+
+The default remains uniform ablation. Add `--two-temperature` to the
+headless example, replay, live flight or capture to select
+`ThermalModel::TwoTemperature`. The example also accepts `--vacuum` and
+either light curve. The separate breakup experiment keeps the control.
+
+In both models `temperature_k` is the emitting surface temperature.
+The two-temperature example appends `core_temperature_k`, both masses
+(kg), both sensible energies (J relative to 0 K), signed conduction into
+the core and signed heat exchange from air (W). The latter is separate
+from `absorbed_power_w`, which records kinetic heating alone. Each
+checkpoint contains mass and both temperatures. Playback interpolates
+the two temperatures independently and passes only the surface value
+to the graybody calculation.
+
+### Heat and mass balance
+
+Both layers start at 250 K and have specific heat `c = 1,000 J/(kg K)`.
+Keep the control's density, graybody emissivity 0.9, radiative background
+220 K, ablation temperature `Ta = 2,000 K` and latent cost `L = 8 MJ/kg`.
+The shell has a fixed depth `d = 0.002 m` and effective conductivity
+`k = 2 W/(m K)`. These are synthetic material choices. For radius `R`,
+the core radius is `r = max(R − d, 0)`. Its mass is `mc = m (r/R)³`
+and the shell holds `ms = m − mc`. The stored energies are `ms c Ts`
+and `mc c Tc` for surface and core temperatures `Ts` and `Tc`.
+
+```text
+G = (4π r² k / d) min(1, r/d)                   W/K
+Pcore = G (Ts − Tc)                             W
+dTc/dt = Pcore / (mc c)                         K/s
+```
+
+The taper for `r < d` keeps conductance proportional to the remaining
+core volume as it vanishes. At zero core mass, conduction is zero and
+the reported core temperature follows the shell. The 1 g cutoff still
+uses the flight's event bisection. With the default depth the cutoff
+occurs at a radius larger than the depth, so a separate regression uses
+a 10 mm shell to exercise disappearance.
+
+For airspeed `v` in m/s and density `ρ` in kg/m³, use the Phase 6 cubic
+smoothstep `f = S(v, 350, 1200)` to blend two synthetic laws. The first
+acts on the disk, the second on the full sphere. With `x = ρ / 1.225`,
+
+```text
+Tair = 220 + 68 min(x, 1)                       K
+h = 200 sqrt(x (1 + v/100))                     W/(m² K)
+Pkin = f × 0.05 ρ v³ π R²                        W
+Pair = (1 − f) × 4π R² h (Tair − Ts)             W
+Pext = Pkin + Pair − 4π R² ε σ (Ts⁴ − 220⁴)      W
+```
+
+Air can heat a cold surface. Both air terms vanish in vacuum. This
+temperature profile only sets the cooling boundary condition. It does
+not change drag, density or shock geometry.
+
+RK4 integrates external energy `Q` and core temperature change `ΔTc`
+with the same stage weights as the flight. At fixed mass the shell
+receives `Q − mc c ΔTc`, exactly offsetting the internal exchange. First
+warm the shell to the cap. For surplus energy `B`, solve the following
+balance for remaining mass `m′` by bounded Newton iteration. Primes
+denote the updated state. The core mass follows the new radius.
+
+```text
+B = L (m − m′) + c (Ta − Tc′) (mc − mc′)
+E′ = E + Q − (L + c Ta) (m − m′)
+```
+
+The receding interface brings core material into the shell at its core
+temperature. The first equation heats that material to the cap. The
+second shows how removing hot mass already accounts for the sensible
+heat of the ejecta. Negative surplus cools the shell at fixed mass.
+At the cap the instantaneous loss rate for the light curve is
+`max(Pext − Pcore, 0) / (L + c (Ta − Tc) (r/R)²)`, since the derivative
+of core mass with respect to total mass is the interface area ratio.
+
+### Phase 8 measurements
+
+For isolated conduction from 1,800 K and 250 K, the initial time constant
+was 6.54734 s. After one time constant the relative energy drift was
+4.44 × 10⁻¹⁶ and the relative temperature difference error was
+1.75 × 10⁻¹⁴. Tests also cover zero conductance, sensible heat loss,
+shell recession through the center, the mass cutoff, cooling without
+mass gain and both signs of ambient exchange.
+
+Both flights peaked at 2,000 K. The table uses the constant 1% proxy
+before display gates. Each row includes its own shortened final step.
+
+| Model | Step (s) | Peak time (s) | Peak (MW) | Optical energy (MJ) | Final mass (kg) | Crossing (s) | Final surface / core (K) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uniform | 1/128 | 6.656250 | 2,159.523 | 3,354.634 | 189.928507 | 37.995126 | 1,948.32 / same |
+| Uniform | 1/256 | 6.656250 | 2,159.523 | 3,356.595 | 189.928504 | 37.995130 | 1,948.32 / same |
+| Two temperatures | 1/128 | 6.687500 | 1,707.592 | 3,357.845 | 236.494369 | 34.997135 | 338.70 / 330.03 |
+| Two temperatures | 1/256 | 6.691406 | 1,707.598 | 3,357.868 | 236.494368 | 34.997131 | 338.70 / 330.03 |
+
+At common times the two-temperature runs differed by at most 0.00114 K
+at the surface, 0.00000837 K in the core and 0.00000856 kg in mass.
+The crossing shifted by 3.83 µs. The constant-efficiency peak changed
+by 0.00035% and integrated energy by 0.00068%. For the speed-dependent
+curve the corresponding changes were 0.00147% and 0.00076%. Both optical peak
+times moved by 1/256 s. These errors meet the targets without thermal
+substeps. At 1/128 s the first and last positive mass-loss samples were
+3.3203125 and 13.1328125 s. The surface cooled to 743.58 K at 20 s.
+
+### Ground-test comparison and sensitivity
+
+[Leiser et al., Icarus 408, 115867](https://www.sciencedirect.com/science/article/abs/pii/S0019103523004463)
+report optical surface measurements above 1,000 K for 22 meteorites in
+the Stuttgart PWK1 facility. At nominal conditions corresponding to
+78.8 km and 11.7 km/s they found a plateau within 0.5 s and a dependence
+on material and measurement method. The sensitivity test holds those
+nominal inputs for 0.5 s using our exponential density and the 1 m
+sphere. It then starts each flight afresh at 120 km. Conductance is the
+initial value. Varying conductivity at fixed depth isolates conductance,
+while varying depth changes both conductance and the heated mass.
+
+| Depth (mm) | k (W/(m K)) | G (W/K) | Fixed flow at 0.5 s (K) | Flight onset (s) | Final surface / core (K) | Final mass (kg) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 6,258 | 552 | 3.039 | 357 / 369 | 237.076 |
+| 2 | 2 | 3,117 | 419 | 3.320 | 339 / 330 | 236.494 |
+| 4 | 2 | 1,546 | 337 | 3.688 | 672 / 309 | 235.821 |
+| 2 | 1 | 1,558 | 422 | 3.289 | 391 / 297 | 236.274 |
+| 2 | 4 | 6,233 | 413 | 3.367 | 369 / 382 | 236.880 |
+
+All five spheres were still warming below the optical measurement
+range at 0.5 s. The synthetic model misses the rapid laboratory
+response. A disk input spread over a full shell, the assumed initial
+temperature, atmospheric density law and effective heated mass limit
+this extrapolation. The model omits the fixture, local plasma heat
+flux, material composition and melt transport. No parameter was fitted
+to the tests. The measurements do not establish a core temperature
+or validate the predicted terminal temperature.
+
+### Detectability and camera checks
+
+Compare `target/meteor` with `target/meteor-two-temperature`.
+Pose files and `light.csv` append core temperature, model and
+`gas_emitted_w = head_w × shock_visibility + wake_emitted_w`.
+This includes cooling tracers in the wake. The surface signal is the
+three-band `surface_w` without reflected light. The diagnostic uses a
+common synthetic 2 kW threshold, low enough to retain the uniform
+control's residual glow. It applies before occlusion, exposure or the
+endpoint marker. It never switches off a light source. `cooling.csv`
+records parameters, whether the signal reached threshold and the first
+sample below it after the last detection. A blank time means no such
+sample was observed.
+
+| 1/128 s model | Gas below 2 kW (s) | Surface below 2 kW (s) |
+| --- | ---: | ---: |
+| Uniform | 24.3359375 | Still above at crossing |
+| Two temperatures | 26.4140625 | 14.0859375 |
+
+The late gas signal comes from the wake. The ungated optical proxy
+still measures 4.293 kW at the two-temperature crossing. These power
+thresholds do not predict what a distant observer can see.
+
+At the same 1280 × 800, 42° side pose and 0 EV, the two-temperature
+natural-light center red code dropped from 184 at 12 s to zero at
+20 s. The studio key still revealed a faceted rock at 20 s. The
+last clear sample was at 34.9921875 s, 0.704 m above the reference
+sphere. The sea hid the lower arc of the crossing marker. The separate
+landing camera at 1.035° E, 0° N showed open ocean at 400 km and
+10 km and a clear horizon at 1.8 m with no meteor layers.
+
+Formatting, strict physics and workspace Clippy, physics and workspace
+tests and both meteor GPU tests passed. The macOS linker warned that
+the unwind table exceeded its compact encoding limit. Both executables
+ran successfully. The default trajectory and constant-efficiency CSVs
+matched the saved control byte for byte. Live and recorded playback
+agreed at all five rates, including pause, rewind and replay. Headless
+and capture temperatures and optical telemetry agreed at all 4,865
+uniform and 4,481 two-temperature samples.
 
 ## Verification and completion
 

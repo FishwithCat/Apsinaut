@@ -1,11 +1,11 @@
 # Meteoroid entry experiment
 
-**Status** — Phases 1–7 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
+**Status** — Phases 1–8 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
 compares vacuum, drag, fixed-mass heating and ablation. Bevy can replay or
 integrate the ablation run. Fragmentation is a separate headless experiment.
 
 See [Meteor light, wake and cooling](METEOR_REALISM_PLAN.md) for the Phase 4
-light curves, Phase 5 HDR captures, Phase 6 bow shock, Phase 7 wake and proposed cooling model.
+light curves, Phase 5 HDR captures, Phase 6 bow shock, Phase 7 wake and Phase 8 surface and core cooling.
 
 ## Reproducible starting case
 

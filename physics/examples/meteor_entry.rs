@@ -14,6 +14,9 @@ fn main() -> io::Result<ExitCode> {
             "--vacuum" if matches!(atmosphere, Atmosphere::Exponential) => {
                 atmosphere = Atmosphere::Vacuum
             }
+            "--two-temperature" if model == ThermalModel::Ablation => {
+                model = ThermalModel::TwoTemperature
+            }
             "--no-thermal" if model == ThermalModel::Ablation => model = ThermalModel::Disabled,
             "--heating-only" if model == ThermalModel::Ablation => {
                 model = ThermalModel::HeatingOnly
@@ -24,7 +27,7 @@ fn main() -> io::Result<ExitCode> {
             }
             _ => {
                 eprintln!(
-                    "Usage: meteor_entry [--vacuum] [--no-thermal | --heating-only] [--light-curve[=speed]]"
+                    "Usage: meteor_entry [--vacuum] [--no-thermal | --heating-only | --two-temperature] [--light-curve[=speed]]"
                 );
                 return Ok(ExitCode::FAILURE);
             }
@@ -40,6 +43,12 @@ fn main() -> io::Result<ExitCode> {
         write!(
             out,
             ",drag_power_w,ejecta_power_w,loss_proxy_w,efficiency,optical_proxy_w,optical_energy_j,peak_elapsed_s,peak_height_m"
+        )?;
+    }
+    if model == ThermalModel::TwoTemperature {
+        write!(
+            out,
+            ",core_temperature_k,shell_mass_kg,core_mass_kg,shell_energy_j,core_energy_j,conduction_w,air_exchange_w"
         )?;
     }
     writeln!(out)?;
@@ -94,6 +103,19 @@ fn main() -> io::Result<ExitCode> {
                 p.peak.height_m,
             )?;
             light = Some(p);
+        }
+        if model == ThermalModel::TwoTemperature {
+            write!(
+                out,
+                ",{},{},{},{},{},{},{}",
+                sample.core_temperature_k,
+                sample.shell_mass_kg,
+                sample.core_mass_kg,
+                sample.shell_energy_j,
+                sample.core_energy_j,
+                sample.conduction_w,
+                sample.air_exchange_w
+            )?;
         }
         writeln!(out)?;
         if sample.event.is_some() {

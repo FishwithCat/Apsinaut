@@ -151,12 +151,13 @@ fn follow(
             None => "Entry",
         };
         window.title = format!(
-            "Apsinaut · {mode} {}× · {status} +{:.3} s · {:.1} m · q {:.3} MPa · {:.0} K · {:.2} kg · [ / ] ±1 s · R reset · P pause",
+            "Apsinaut · {mode} {}× · {status} +{:.3} s · {:.1} m · q {:.3} MPa · surface {:.0} K · core {:.0} K · {:.2} kg · [ / ] ±1 s · R reset · P pause",
             clock.rate(),
             p.elapsed_s,
             p.height_m,
             p.pressure_pa / 1e6,
-            p.temperature_k,
+            p.surface_temperature_k,
+            p.core_temperature_k,
             p.mass_kg,
         );
     }
@@ -277,10 +278,11 @@ fn draw(
 mod tests {
     use super::*;
     use crate::simulation::entry::Timeline;
+    use apsinaut_physics::meteor_entry::ThermalModel;
 
     #[test]
     fn axial_cameras_use_the_instantaneous_air_velocity() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         for t in [0., 6.65625, 12., 20.] {
             let p = replay.point(t);
             let forward = p.air_relative_velocity_m_s.normalize();
@@ -299,7 +301,7 @@ mod tests {
 
     #[test]
     fn shifting_the_eye_preserves_submeter_detail_at_all_three_poses() {
-        let replay = Timeline::new(false);
+        let replay = Timeline::new(false, ThermalModel::Ablation);
         let mut max_error = 0_f64;
         for time in replay.capture_times() {
             let p = replay.point(time);
