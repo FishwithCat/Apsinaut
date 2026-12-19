@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn initial_state_round_trips_to_equator_and_eastward_descent() {
-    let flight = Flight::initial();
+    let flight = Flight::initial(ThermalModel::Disabled);
     let earth = flight.system.state(BodyId::Earth);
     let rotation = SurfaceFrame::Earth.rotation(EPOCH_S);
     let offset = rotation * (flight.particle.position_m - earth.position_m);
@@ -19,7 +19,7 @@ fn initial_state_round_trips_to_equator_and_eastward_descent() {
 
 #[test]
 fn co_rotating_point_and_zero_airspeed() {
-    let mut flight = Flight::initial();
+    let mut flight = Flight::initial(ThermalModel::Disabled);
     // Estimate the same equatorial point's velocity independently using
     // a wider stencil. Allow 1 mm/s for differencing the rotation matrices.
     let position =
@@ -34,7 +34,7 @@ fn co_rotating_point_and_zero_airspeed() {
         velocity_m_s: DVec3::ZERO,
         density_kg_m3: 1.225,
     };
-    assert_eq!(still.force_n(), DVec3::ZERO);
+    assert_eq!(still.force_n(AREA_M2), DVec3::ZERO);
 }
 
 #[test]
@@ -43,10 +43,10 @@ fn drag_opposes_flow_and_scales_with_speed_squared() {
         velocity_m_s: DVec3::new(-80., 30., 20.),
         density_kg_m3: 1.225,
     };
-    let force = flow.force_n();
+    let force = flow.force_n(AREA_M2);
     assert!(force.dot(flow.velocity_m_s) < 0.);
     flow.velocity_m_s *= 2.;
-    let error = (flow.force_n().length() / (4. * force.length()) - 1.).abs();
+    let error = (flow.force_n(AREA_M2).length() / (4. * force.length()) - 1.).abs();
     eprintln!("quadratic scaling relative error: {error:e}");
     // Allow roundoff in the norms and force products.
     assert!(error < 1e-12);
@@ -54,7 +54,7 @@ fn drag_opposes_flow_and_scales_with_speed_squared() {
 
 #[test]
 fn rk4_matches_uniform_air_without_gravity() {
-    let mut flight = Flight::initial();
+    let mut flight = Flight::initial(ThermalModel::Disabled);
     let v0 = 1_000.;
     flight.particle = State {
         position_m: DVec3::ZERO,
@@ -65,12 +65,12 @@ fn rk4_matches_uniform_air_without_gravity() {
     let duration = 1. / rate;
     let steps = (duration / STEP_S).ceil() as usize;
     for _ in 0..steps {
-        flight = flight.rk4(duration / steps as f64, |_, state| {
+        flight = flight.rk4(duration / steps as f64, |_, state, sphere| {
             let flow = Flow {
                 velocity_m_s: state.velocity_m_s,
                 density_kg_m3: density,
             };
-            flow.force_n() / MASS_KG
+            (flow.force_n(sphere.area_m2()) / sphere.mass_kg, 0.)
         });
     }
     let expected = v0 / (1. + rate * duration);
@@ -83,7 +83,7 @@ fn rk4_matches_uniform_air_without_gravity() {
 
 #[test]
 fn outward_crossing_is_refined_and_ends_the_run() {
-    let mut flight = Flight::initial();
+    let mut flight = Flight::initial(ThermalModel::Disabled);
     let earth = flight.system.state(BodyId::Earth);
     let up = (flight.particle.position_m - earth.position_m).normalize();
     flight.particle.position_m -= up * 3.;
@@ -100,7 +100,7 @@ fn outward_crossing_is_refined_and_ends_the_run() {
 
 #[test]
 fn timeout_clips_the_last_step() {
-    let mut flight = Flight::initial();
+    let mut flight = Flight::initial(ThermalModel::Disabled);
     flight.elapsed_s = TIMEOUT_S - STEP_S / 2.;
     flight.system.advance(flight.elapsed_s);
     let earth = flight.system.state(BodyId::Earth);
@@ -114,8 +114,8 @@ fn timeout_clips_the_last_step() {
     assert!(run.next().is_none());
 }
 
-fn run_to_sphere(atmosphere: Atmosphere, step_s: f64) -> Vec<Sample> {
-    let run: Vec<_> = samples(Flight::initial(), atmosphere, step_s).collect();
+fn run_to_sphere(atmosphere: Atmosphere, model: ThermalModel, step_s: f64) -> Vec<Sample> {
+    let run: Vec<_> = samples(Flight::initial(model), atmosphere, step_s).collect();
     let (last, earlier) = run.split_last().unwrap();
     assert_eq!(last.event, Some(Event::SphereCrossing));
     // 1 mm covers the 10 ns bracket and barycentric cancellation.
@@ -125,7 +125,18 @@ fn run_to_sphere(atmosphere: Atmosphere, step_s: f64) -> Vec<Sample> {
         assert_eq!(sample.elapsed_s, i as f64 * step_s); // exact dyadic steps
         assert!(sample.height_m > 0.);
     }
-    assert!(run.iter().all(|s| s.mass_kg == MASS_KG));
+    if model == ThermalModel::Ablation && matches!(atmosphere, Atmosphere::Exponential) {
+        check_ablation(&run);
+    } else {
+        assert!(run.iter().all(|s| s.mass_kg == MASS_KG
+            && s.radius_m == RADIUS_M
+            && s.mass_loss_rate_kg_s == 0.));
+    }
+    if model == ThermalModel::Disabled {
+        assert!(run.iter().all(|s| s.temperature_k == 250.
+            && s.heat_flux_w_m2 == 0.
+            && s.absorbed_power_w == 0.));
+    }
     if matches!(atmosphere, Atmosphere::Vacuum) {
         assert!(run.iter().all(|s| s.drag_acceleration_m_s2 == 0.
             && s.dynamic_pressure_pa == 0.
@@ -140,39 +151,191 @@ fn run_to_sphere(atmosphere: Atmosphere, step_s: f64) -> Vec<Sample> {
     run
 }
 
+fn check_ablation(run: &[Sample]) {
+    let last = run.last().unwrap();
+    assert!(run.windows(2).all(|p| p[1].mass_kg <= p[0].mass_kg));
+    assert!(run.iter().any(|s| s.mass_loss_rate_kg_s > 0.));
+    assert!(last.mass_kg < MASS_KG && last.mass_kg > MIN_MASS_KG);
+    for s in run {
+        assert!(s.temperature_k <= 2_000. && s.mass_loss_rate_kg_s >= 0.);
+        // Allow 1e-12 relative roundoff in cube roots, powers and norms.
+        let disk = PI * s.radius_m.powi(2);
+        let volume = 4. / 3. * disk * s.radius_m;
+        assert!((volume * BULK_DENSITY_KG_M3 / s.mass_kg - 1.).abs() < 1e-12);
+        let drag = s.dynamic_pressure_pa * CD * disk / s.mass_kg;
+        assert!((s.drag_acceleration_m_s2 / drag - 1.).abs() < 1e-12);
+        assert!((s.absorbed_power_w / (disk * s.heat_flux_w_m2) - 1.).abs() < 1e-12);
+    }
+}
+
 #[test]
 fn step_convergence() {
-    for atmosphere in [Atmosphere::Vacuum, Atmosphere::Exponential] {
-        let coarse = run_to_sphere(atmosphere, STEP_S);
-        let fine = run_to_sphere(atmosphere, STEP_S / 2.);
-        let peak = |run: &[Sample]| run.iter().map(|s| s.dynamic_pressure_pa).fold(0., f64::max);
-        let mut max_height_diff: f64 = 0.;
-        let mut max_speed_diff: f64 = 0.;
-        // Compare only shared grid times. The two refined endpoints need
-        // not be simultaneous, so compare their times separately below.
-        for (a, b) in coarse.iter().zip(fine.iter().step_by(2)) {
-            if a.event.is_some() || b.event.is_some() {
-                break;
-            }
-            assert_eq!(a.elapsed_s, b.elapsed_s); // exact dyadic steps
-            max_height_diff = max_height_diff.max((a.height_m - b.height_m).abs());
-            max_speed_diff =
-                max_speed_diff.max((a.earth_relative_speed_m_s - b.earth_relative_speed_m_s).abs());
+    check_convergence(Atmosphere::Vacuum, ThermalModel::Disabled);
+    check_convergence(Atmosphere::Exponential, ThermalModel::Disabled);
+}
+
+#[test]
+fn fixed_mass_heating_step_convergence() {
+    check_convergence(Atmosphere::Exponential, ThermalModel::HeatingOnly);
+}
+
+#[test]
+fn ablation_step_convergence() {
+    check_convergence(Atmosphere::Exponential, ThermalModel::Ablation);
+}
+
+fn check_convergence(atmosphere: Atmosphere, model: ThermalModel) {
+    let coarse = run_to_sphere(atmosphere, model, STEP_S);
+    let fine = run_to_sphere(atmosphere, model, STEP_S / 2.);
+    let peak = |run: &[Sample]| run.iter().map(|s| s.dynamic_pressure_pa).fold(0., f64::max);
+    let mut max_height_diff: f64 = 0.;
+    let mut max_speed_diff: f64 = 0.;
+    let mut max_temp_diff: f64 = 0.;
+    let mut max_mass_diff: f64 = 0.;
+    // Compare only shared grid times. The two refined endpoints need
+    // not be simultaneous, so compare their times separately below.
+    for (a, b) in coarse.iter().zip(fine.iter().step_by(2)) {
+        if a.event.is_some() || b.event.is_some() {
+            break;
         }
-        let t1 = coarse.last().unwrap().elapsed_s;
-        let t2 = fine.last().unwrap().elapsed_s;
-        let (q1, q2) = (peak(&coarse), peak(&fine));
-        eprintln!(
-            "{atmosphere:?}: max differences {max_height_diff:e} m, {max_speed_diff:e} m/s; crossings {t1} and {t2} s (delta {:e} s); peaks {q1} and {q2} Pa",
-            (t1 - t2).abs()
-        );
-        // Resolve the event to about one coarse step and the nonzero
-        // pressure peak to three significant figures.
-        assert!((t1 - t2).abs() < 0.01);
-        if matches!(atmosphere, Atmosphere::Exponential) {
-            let error = (q1 / q2 - 1.).abs();
-            eprintln!("peak relative difference: {error:e}");
-            assert!(error < 1e-3);
-        }
+        assert_eq!(a.elapsed_s, b.elapsed_s); // exact dyadic steps
+        max_temp_diff = max_temp_diff.max((a.temperature_k - b.temperature_k).abs());
+        max_mass_diff = max_mass_diff.max((a.mass_kg - b.mass_kg).abs());
+        max_height_diff = max_height_diff.max((a.height_m - b.height_m).abs());
+        max_speed_diff =
+            max_speed_diff.max((a.earth_relative_speed_m_s - b.earth_relative_speed_m_s).abs());
     }
+    let t1 = coarse.last().unwrap().elapsed_s;
+    let t2 = fine.last().unwrap().elapsed_s;
+    let (q1, q2) = (peak(&coarse), peak(&fine));
+    eprintln!(
+        "{atmosphere:?} {model:?}: max differences {max_height_diff:e} m, {max_speed_diff:e} m/s; crossings {t1} and {t2} s (delta {:e} s); peaks {q1} and {q2} Pa",
+        (t1 - t2).abs()
+    );
+    if model != ThermalModel::Disabled {
+        let peak_k = |run: &[Sample]| run.iter().map(|s| s.temperature_k).fold(0., f64::max);
+        let (k1, k2) = (peak_k(&coarse), peak_k(&fine));
+        let (m1, m2) = (coarse.last().unwrap().mass_kg, fine.last().unwrap().mass_kg);
+        let error = (k1 / k2 - 1.).abs();
+        eprintln!(
+            "max differences {max_temp_diff:e} K, {max_mass_diff:e} kg; peaks {k1} and {k2} K (relative {error:e}); final masses {m1} and {m2} kg"
+        );
+        // Require three significant figures for peak temperature and
+        // remaining mass. The capped peak alone cannot detect timing drift.
+        assert!(k1 > 250. && error < 1e-3);
+        assert!(max_temp_diff / k2 < 1e-3);
+        assert!(max_mass_diff / m2 < 1e-3);
+        assert!((m1 / m2 - 1.).abs() < 1e-3);
+    } else {
+        // Phase 1 coarse baselines in doc/PLAN.md. Allow 10 µs and
+        // 1 Pa for platform variation, well below the convergence targets.
+        let (time, pressure) = match atmosphere {
+            Atmosphere::Vacuum => (8.541552447, 0.),
+            Atmosphere::Exponential => (14.893608913, 13_148_214.221),
+        };
+        assert!((t1 - time).abs() < 1e-5);
+        assert!((q1 - pressure).abs() < 1.);
+    }
+    // Resolve the event to about one coarse step and the nonzero
+    // pressure peak to three significant figures.
+    assert!((t1 - t2).abs() < 0.01);
+    if matches!(atmosphere, Atmosphere::Exponential) {
+        let error = (q1 / q2 - 1.).abs();
+        eprintln!("peak relative difference: {error:e}");
+        assert!(error < 1e-3);
+    }
+}
+
+#[test]
+fn heat_flux_uses_the_cube_of_airspeed_and_the_projected_disk() {
+    let sphere = Sphere::initial(ThermalModel::HeatingOnly);
+    let mut flow = Flow {
+        velocity_m_s: DVec3::X * 10_000.,
+        density_kg_m3: 0.001,
+    };
+    // 10% of the kinetic energy flux is 50 MW/m². Allow 1e-12 relative
+    // roundoff in density, speed and the area conversion.
+    let heat = sphere.heat(&flow);
+    assert!((heat.flux_w_m2 / 50e6 - 1.).abs() < 1e-12);
+    assert!((heat.absorbed_w / (50e6 * PI / 4.) - 1.).abs() < 1e-12);
+    flow.velocity_m_s *= 2.;
+    assert!((sphere.heat(&flow).flux_w_m2 / heat.flux_w_m2 - 8.).abs() < 8e-12);
+    flow.velocity_m_s = DVec3::ZERO;
+    assert_eq!(sphere.heat(&flow).flux_w_m2, 0.);
+}
+
+#[test]
+fn constant_power_matches_heat_capacity() {
+    let mut flight = Flight::initial(ThermalModel::HeatingOnly);
+    let power_w = 50_000_000.;
+    for _ in 0..128 {
+        flight = flight.rk4(STEP_S, |_, _, _| (DVec3::ZERO, power_w));
+    }
+    let expected_rise = power_w * flight.elapsed_s / (MASS_KG * 1_000.);
+    let error = (flight.sphere.temperature_k - 250. - expected_rise).abs();
+    eprintln!("constant power temperature error: {error:e} K");
+    // Allow accumulated rounding of 128 small increments to a 250 K baseline.
+    assert!(error < 1e-10);
+}
+
+#[test]
+fn radiation_alone_approaches_background_from_both_sides() {
+    let vacuum = Flow {
+        velocity_m_s: DVec3::X * 20_000.,
+        density_kg_m3: 0.,
+    };
+    for start_k in [150., 500.] {
+        let mut sphere = Sphere::initial(ThermalModel::Ablation);
+        sphere.temperature_k = start_k;
+        // Isolate radiation on its much longer time scale. 1,000 s is
+        // below 1% of the near-equilibrium relaxation time (~250,000 s).
+        for _ in 0..5_000 {
+            let heat = sphere.heat(&vacuum);
+            assert_eq!(heat.flux_w_m2, 0.);
+            let next = sphere.with_energy(heat.net_w * 1_000.);
+            assert!((next.temperature_k - 220.).abs() <= (sphere.temperature_k - 220.).abs());
+            assert_eq!(next.mass_kg, MASS_KG);
+            sphere = next;
+        }
+        let residual = (sphere.temperature_k - 220.).abs();
+        eprintln!("radiation from {start_k} K: residual {residual:e} K");
+        // After about 20 relaxation times a microkelvin allows the
+        // finite-time tail but catches incorrect area or radiation sign.
+        assert!(residual < 1e-6);
+    }
+}
+
+#[test]
+fn only_surplus_energy_ablates_and_cooling_does_not_restore_mass() {
+    let mut sphere = Sphere::initial(ThermalModel::Ablation);
+    sphere.mass_kg = 10.;
+    sphere.temperature_k = 1_900.;
+    // Of 9 MJ, 1 MJ warms 10 kg by 100 K. Exactly 8 MJ removes 1 kg.
+    let hot = sphere.with_energy(9_000_000.);
+    assert_eq!(hot.temperature_k, 2_000.);
+    assert_eq!(hot.mass_kg, 9.);
+    assert_eq!(hot.mass_loss_kg_s(4_000_000.), 0.5);
+    let cool = hot.with_energy(-900_000.);
+    assert_eq!(cool.temperature_k, 1_900.);
+    assert_eq!(cool.mass_kg, hot.mass_kg);
+    assert_eq!(cool.mass_loss_kg_s(4_000_000.), 0.);
+}
+
+#[test]
+fn minimum_mass_stops_with_one_refined_sample() {
+    let mut flight = Flight::initial(ThermalModel::Ablation);
+    let earth = flight.system.state(BodyId::Earth);
+    let up = (flight.particle.position_m - earth.position_m).normalize();
+    flight.particle.position_m -= up * 70_000.;
+    flight.sphere.mass_kg = MIN_MASS_KG + 1e-6;
+    flight.sphere.temperature_k = 2_000.;
+    let mut run = samples(flight, Atmosphere::Exponential, STEP_S);
+    let initial = run.next().unwrap();
+    assert_eq!(initial.event, None);
+    let last = run.next().unwrap();
+    assert_eq!(last.event, Some(Event::MinimumMass));
+    assert!(last.elapsed_s > 0. && last.elapsed_s < STEP_S);
+    assert_eq!(last.mass_kg, MIN_MASS_KG);
+    assert!(last.drag_acceleration_m_s2.is_finite() && last.radius_m > 0.);
+    assert!(run.next().is_none());
 }

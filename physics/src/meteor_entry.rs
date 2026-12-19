@@ -1,9 +1,13 @@
-//! A constant-mass spherical test particle entering Earth's atmosphere.
+//! A spherical test particle entering Earth's atmosphere.
 //! States use the crate's barycentric J2000 axes. Heights are radial distances
 //! above a 6,371 km sphere, independent of terrain and rendering.
+mod thermal;
+
 use crate::{BodyId, SolarSystem, State, SurfaceFrame};
 use glam::DVec3;
 use std::f64::consts::PI;
+pub use thermal::ThermalModel;
+use thermal::{MIN_MASS_KG, Sphere};
 
 const EPOCH_S: f64 = 827_506_800.; // 2026-03-23 03:00 UTC since J2000 noon UTC
 const EARTH_RADIUS_M: f64 = 6_371_000.;
@@ -32,6 +36,8 @@ pub enum Event {
     SphereCrossing,
     /// Outward crossing of 120 km after entry, regardless of orbital energy.
     OutwardCrossing,
+    /// The remaining mass reached the numerical cutoff of 0.001 kg.
+    MinimumMass,
     Timeout,
 }
 
@@ -47,14 +53,32 @@ pub struct Sample {
     pub dynamic_pressure_pa: f64,
     pub drag_acceleration_m_s2: f64,
     pub mass_kg: f64,
+    /// Absorbed kinetic energy flux per projected area, zero if disabled.
+    pub heat_flux_w_m2: f64,
+    /// Heat flux integrated over the disk, before radiation losses.
+    pub absorbed_power_w: f64,
+    pub temperature_k: f64,
+    pub radius_m: f64,
+    /// Instantaneous rate of material removal, positive for decreasing mass.
+    pub mass_loss_rate_kg_s: f64,
     pub event: Option<Event>,
 }
 
 /// Start at 0° E on the equator at 2026-03-23 03:00 UTC, moving east at
 /// 20 km/s, 45° below horizontal. Includes the initial state, 1/128 s steps
-/// and a single terminal sample at the refined crossing or 600 s timeout.
+/// and one terminal sample at a crossing, the mass cutoff or 600 s timeout.
+/// Uses the full heating and ablation model.
 pub fn trajectory(atmosphere: Atmosphere) -> impl Iterator<Item = Sample> {
-    samples(Flight::initial(), atmosphere, STEP_S)
+    trajectory_with_thermal(atmosphere, ThermalModel::Ablation)
+}
+
+/// Same initial conditions and step as [`trajectory`], with selectable heat
+/// exchange. Use [`ThermalModel::Disabled`] for the Phase 1 trajectory.
+pub fn trajectory_with_thermal(
+    atmosphere: Atmosphere,
+    model: ThermalModel,
+) -> impl Iterator<Item = Sample> {
+    samples(Flight::initial(model), atmosphere, STEP_S)
 }
 
 fn samples(
@@ -71,14 +95,15 @@ fn samples(
     })
 }
 
+#[derive(Default)]
 struct Flow {
     velocity_m_s: DVec3,
     density_kg_m3: f64,
 }
 
 impl Flow {
-    fn force_n(&self) -> DVec3 {
-        -0.5 * self.density_kg_m3 * CD * AREA_M2 * self.velocity_m_s.length() * self.velocity_m_s
+    fn force_n(&self, area_m2: f64) -> DVec3 {
+        -0.5 * self.density_kg_m3 * CD * area_m2 * self.velocity_m_s.length() * self.velocity_m_s
     }
 }
 
@@ -111,11 +136,12 @@ impl Atmosphere {
 struct Flight {
     system: SolarSystem,
     particle: State,
+    sphere: Sphere,
     elapsed_s: f64,
 }
 
 impl Flight {
-    fn initial() -> Self {
+    fn initial(model: ThermalModel) -> Self {
         let system = SolarSystem::at(EPOCH_S);
         let earth = system.state(BodyId::Earth);
         let to_inertial = SurfaceFrame::Earth.rotation(EPOCH_S).transpose();
@@ -130,6 +156,7 @@ impl Flight {
         Self {
             system,
             particle,
+            sphere: Sphere::initial(model),
             elapsed_s: 0.,
         }
     }
@@ -144,6 +171,7 @@ impl Flight {
     fn sample(&self, atmosphere: Atmosphere, event: Option<Event>) -> Sample {
         let earth = self.system.state(BodyId::Earth);
         let flow = atmosphere.flow(&self.system, self.particle);
+        let heat = self.sphere.heat(&flow);
         Sample {
             elapsed_s: self.elapsed_s,
             height_m: self.height_m(),
@@ -151,64 +179,79 @@ impl Flight {
             airspeed_m_s: flow.velocity_m_s.length(),
             density_kg_m3: flow.density_kg_m3,
             dynamic_pressure_pa: 0.5 * flow.density_kg_m3 * flow.velocity_m_s.length_squared(),
-            drag_acceleration_m_s2: flow.force_n().length() / MASS_KG,
-            mass_kg: MASS_KG,
+            drag_acceleration_m_s2: flow.force_n(self.sphere.area_m2()).length()
+                / self.sphere.mass_kg,
+            mass_kg: self.sphere.mass_kg,
+            heat_flux_w_m2: heat.flux_w_m2,
+            absorbed_power_w: heat.absorbed_w,
+            temperature_k: self.sphere.temperature_k,
+            radius_m: self.sphere.radius_m(),
+            mass_loss_rate_kg_s: self.sphere.mass_loss_kg_s(heat.net_w),
             event,
         }
     }
 
     // Each Verlet snapshot starts from the same accepted state. Both middle
-    // stages see the same bodies but evaluate drag at different velocities.
-    fn rk4(&self, dt: f64, acceleration: impl Fn(&SolarSystem, State) -> DVec3) -> Self {
+    // stages see the same bodies but different velocities and thermal states.
+    fn rk4(&self, dt: f64, rates: impl Fn(&SolarSystem, State, Sphere) -> (DVec3, f64)) -> Self {
         let mut middle = self.system;
         middle.advance(dt / 2.);
         let mut end = self.system;
         end.advance(dt);
 
         let p1 = self.particle;
-        let stage = |v: DVec3, a: DVec3, time: f64| State {
-            position_m: p1.position_m + v * time,
-            velocity_m_s: p1.velocity_m_s + a * time,
+        let stage = |v: DVec3, a: DVec3, power_w: f64, time: f64| {
+            let particle = State {
+                position_m: p1.position_m + v * time,
+                velocity_m_s: p1.velocity_m_s + a * time,
+            };
+            (particle, self.sphere.with_energy(power_w * time))
         };
-        let a1 = acceleration(&self.system, p1);
-        let p2 = stage(p1.velocity_m_s, a1, dt / 2.);
-        let a2 = acceleration(&middle, p2);
-        let p3 = stage(p2.velocity_m_s, a2, dt / 2.);
-        let a3 = acceleration(&middle, p3);
-        let p4 = stage(p3.velocity_m_s, a3, dt);
-        let a4 = acceleration(&end, p4);
-        let particle = stage(
+        let (a1, w1) = rates(&self.system, p1, self.sphere);
+        let (p2, s2) = stage(p1.velocity_m_s, a1, w1, dt / 2.);
+        let (a2, w2) = rates(&middle, p2, s2);
+        let (p3, s3) = stage(p2.velocity_m_s, a2, w2, dt / 2.);
+        let (a3, w3) = rates(&middle, p3, s3);
+        let (p4, s4) = stage(p3.velocity_m_s, a3, w3, dt);
+        let (a4, w4) = rates(&end, p4, s4);
+        let (particle, sphere) = stage(
             p1.velocity_m_s + 2. * (p2.velocity_m_s + p3.velocity_m_s) + p4.velocity_m_s,
             a1 + 2. * (a2 + a3) + a4,
+            w1 + 2. * (w2 + w3) + w4,
             dt / 6.,
         );
         Self {
             system: end,
             particle,
+            sphere,
             elapsed_s: self.elapsed_s + dt,
         }
     }
 
     fn advance(&mut self, atmosphere: Atmosphere, step_s: f64) -> Option<Event> {
         let trial = |dt| {
-            self.rk4(dt, |system, particle| {
+            self.rk4(dt, |system, particle, sphere| {
                 let gravity = system
                     .gravity_at(particle.position_m)
                     .expect("particle outside point masses");
-                // Vacuum needs the rotating frame only for telemetry.
-                match atmosphere {
-                    Atmosphere::Vacuum => gravity,
-                    Atmosphere::Exponential => {
-                        gravity + atmosphere.flow(system, particle).force_n() / MASS_KG
-                    }
-                }
+                // Radiation still acts in vacuum. Only telemetry needs the
+                // rotating frame there, since drag and heat input both vanish.
+                let flow = match atmosphere {
+                    Atmosphere::Vacuum => Flow::default(),
+                    Atmosphere::Exponential => atmosphere.flow(system, particle),
+                };
+                let drag = flow.force_n(sphere.area_m2()) / sphere.mass_kg;
+                (gravity + drag, sphere.heat(&flow).net_w)
             })
         };
         let dt = step_s.min(TIMEOUT_S - self.elapsed_s);
         let mut next = trial(dt);
         let start_height = self.height_m();
-        let crossing = |height: f64| {
-            if start_height > 0. && height <= 0. {
+        let crossing = |flight: &Flight| {
+            let height = flight.height_m();
+            if flight.sphere.mass_kg <= MIN_MASS_KG {
+                Some(Event::MinimumMass)
+            } else if start_height > 0. && height <= 0. {
                 Some(Event::SphereCrossing)
             } else if start_height < ENTRY_HEIGHT_M && height >= ENTRY_HEIGHT_M {
                 Some(Event::OutwardCrossing)
@@ -216,7 +259,7 @@ impl Flight {
                 None
             }
         };
-        let Some(event) = crossing(next.height_m()) else {
+        let Some(mut event) = crossing(&next) else {
             *self = next;
             return (self.elapsed_s >= TIMEOUT_S).then_some(Event::Timeout);
         };
@@ -227,7 +270,9 @@ impl Flight {
         while hi - lo > 1e-8 {
             let mid = (lo + hi) / 2.;
             let candidate = trial(mid);
-            if crossing(candidate.height_m()) == Some(event) {
+            // Another event may precede the one found at the end of the step.
+            if let Some(first) = crossing(&candidate) {
+                event = first;
                 hi = mid;
                 next = candidate;
             } else {

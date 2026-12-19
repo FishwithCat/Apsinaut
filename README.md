@@ -161,19 +161,28 @@ between rates, independent of astronomical accuracy.
 ### Meteoroid entry
 
 The [headless example](physics/examples/meteor_entry.rs) starts a 1 m
-sphere at 120 km with an Earth-relative speed of 20 km/s. Compare
-vacuum with a synthetic, co-rotating exponential atmosphere using
+sphere at 120 km with an Earth-relative speed of 20 km/s and a uniform
+temperature of 250 K. The default run includes drag, heating, radiation
+and ablation in a synthetic, co-rotating exponential atmosphere.
 
 ```sh
-cargo run -p apsinaut-physics --example meteor_entry -- --vacuum > vacuum.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --vacuum --no-thermal > vacuum.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --no-thermal > drag.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --heating-only > heating.csv
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
 ```
 
-Each CSV includes the initial state, samples every 1/128 s and one final
-event. The example prints peak dynamic pressure and the outcome to stderr.
-The particle keeps its mass throughout the run. A sphere crossing marks
-zero height above the reference radius, independent of terrain. See the
-[scenario and convergence results](doc/PLAN.md) for assumptions and errors.
+`--no-thermal` reproduces Phase 1. `--heating-only` holds mass fixed while
+temperature evolves. Either mode works with `--vacuum`, which removes
+drag and aerodynamic heating. Radiation can still cool the sphere in vacuum.
+
+CSV includes heat flux, absorbed power, temperature, radius and positive
+mass loss rate alongside the flight data. It records the initial state,
+every 1/128 s step and one final event. Peak dynamic pressure, peak
+temperature and the outcome go to stderr. A sphere crossing marks zero
+height above the reference radius, independent of terrain. See the
+[model limits and numerical checks](doc/PLAN.md#phase-2--heating-and-ablation)
+before interpreting these synthetic results.
 
 ## Sun and simulation time
 

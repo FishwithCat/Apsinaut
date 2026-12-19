@@ -1,8 +1,8 @@
 # Meteoroid entry experiment
 
-**Status** — Phase 1 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
-compares a spherical meteoroid's trajectory in vacuum and in a synthetic
-atmosphere. Heating, mass loss and rendering remain planned.
+**Status** — Phases 1 and 2 implemented. The [headless Rust example](../physics/examples/meteor_entry.rs)
+compares vacuum, drag, fixed-mass heating and ablation. Bevy playback
+and optional fragmentation remain planned.
 
 ## Reproducible starting case
 
@@ -62,8 +62,8 @@ without Bevy, a window, terrain assets or network access.
 Run the example from the repository root with
 
 ```sh
-cargo run -p apsinaut-physics --example meteor_entry -- --vacuum > vacuum.csv
-cargo run -p apsinaut-physics --example meteor_entry > entry.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --vacuum --no-thermal > vacuum.csv
+cargo run -p apsinaut-physics --example meteor_entry -- --no-thermal > drag.csv
 ```
 
 Write CSV to stdout, including the initial state, every accepted step and
@@ -129,20 +129,122 @@ outward crossing and timeout.
 
 ## Phase 2 — Heating and ablation
 
-- [ ] Add a single uniform temperature and heat capacity. Begin with fixed
+- [x] Add a single uniform temperature and heat capacity. Begin with fixed
   mass. Specify the heating correlation, its units and validity range, the
   effective heated area, radiating area, emissivity and background temperature.
   Keep local heat flux (W/m²) separate from absorbed power (W).
-- [ ] Verify constant-power heating against `ΔT = P * Δt / (m * cp)`. With
+- [x] Verify constant-power heating against `ΔT = P * Δt / (m * cp)`. With
   radiation alone, temperature should approach the background temperature.
   Repeat the step convergence check for peak temperature.
-- [ ] Introduce an explicit energy budget for ablation. Update mass, radius
+- [x] Introduce an explicit energy budget for ablation. Update mass, radius
   and drag area together at constant bulk density. Stop at a documented
   minimum mass before dividing by zero. Test that mass never increases and
   that disabling thermal effects reproduces phase 1.
-- [ ] Extend CSV output with heat flux, temperature, radius and mass loss
+- [x] Extend CSV output with heat flux, temperature, radius and mass loss
   rate. Document sources and uncertainties for the atmosphere, heating law
   and material properties before interpreting the results quantitatively.
+
+### Running the thermal cases
+
+```sh
+cargo run -p apsinaut-physics --example meteor_entry -- --heating-only > heating.csv
+cargo run -p apsinaut-physics --example meteor_entry > entry.csv
+```
+
+The example and `trajectory(atmosphere)` default to ablation. For the two
+controls, pass `ThermalModel::HeatingOnly` or `ThermalModel::Disabled` to
+`trajectory_with_thermal`. The latter corresponds to `--no-thermal` and
+holds the temperature at 250 K with zero heat exchange. `--vacuum` sets
+density to zero independently of the thermal model.
+
+### Energy budget and telemetry
+
+The [thermal model](../physics/src/meteor_entry/thermal.rs) uses airspeed
+`v` in m/s and local air density `ρ` in kg/m³. The sphere has one uniform
+`temperature_k` and a constant specific heat of 1,000 J/(kg K).
+
+| Quantity | Calculation |
+| --- | --- |
+| Radius and projected area | `radius_m = (3m / (4πρ_bulk))^(1/3)`, `A = πr²` in m² for both heating and drag |
+| Local effective flux | `heat_flux_w_m2 = 0.5 C_H ρ v³` with dimensionless `C_H = 0.1`, applied uniformly over the projected disk |
+| Absorbed power | `absorbed_power_w = A × heat_flux_w_m2` before radiation |
+| Net radiation leaving the sphere | `P_rad = 4A ε σ (T⁴ − T_bg⁴)` in W, with `ε = 0.9`, `σ = 5.670374419 × 10⁻⁸ W/(m² K⁴)` and `T_bg = 220 K` |
+| Available power | `P = absorbed_power_w − P_rad` in W |
+
+Each RK4 stage evaluates drag and power with the same mass, area, air
+velocity and density. Starting from the last accepted state, the model
+applies the stage energy to sensible heat first. In the fixed-mass control
+all net energy changes temperature. With ablation enabled, warming to
+2,000 K costs `m cp (2,000 K − T)` joules. Each additional 8 MJ removes
+1 kg at that temperature. Negative net energy cools the remaining body
+without restoring lost mass. Ejecta carry away their sensible heat
+and leave without recoil.
+
+The CSV reports instantaneous `mass_loss_rate_kg_s = max(P, 0) / 8,000,000`
+at the ablation threshold and zero otherwise. Steps spanning the threshold
+spend only the surplus energy on mass loss. The integrator bounds even
+trial masses at **0.001 kg** to keep divisions finite. The first hit ends
+the run with `minimum_mass`, using the same 10 ns time bracket as geometric
+crossings. This cutoff is a numerical choice.
+
+### Sources and limits
+
+- The vacuum and exponential density profiles, bulk density and entry
+  conditions come from the synthetic starting case above. A single scale
+  height omits atmospheric layering, weather and winds. Density errors
+  transfer directly to the heating flux at fixed speed.
+- The power balance, specific heat and emissivity follow the form and
+  example values in [Vida et al., section 2.1](https://academic.oup.com/mnras/article/479/4/4307/5054048).
+  That model addresses faint meteors. Uniform temperature in a metre-scale
+  body neglects surface-to-core gradients. The 220 K background and sharp
+  2,000 K transition are synthetic choices. Real material properties vary
+  with composition, temperature and phase.
+- [Johnston, Stern and Wheeler, sections 1 and 3.1](https://ntrs.nasa.gov/api/citations/20190025958/downloads/20190025958.pdf)
+  discuss the conventional 0.1 coefficient and an empirical 8.26 MJ/kg
+  energy scale. We use a rounded 8 MJ/kg after warmup. Their coupled
+  calculations found coefficients below 0.045 for 14–20 km/s, 20–50 km
+  altitude and 1–100 m nose radii. Our initial radius is only 0.5 m.
+  The constant-coefficient law is a hypersonic approximation extrapolated
+  across the entire 0–120 km test, including rarefied and low-speed flight.
+  It has no calibrated accuracy range for this body. Use the results for
+  numerical comparisons only.
+
+### Phase 2 verification
+
+Both thermal runs used the baseline exponential atmosphere. Halving the
+step gave the following sampled peaks and independently refined endpoints.
+
+| Mode | Step (s) | Peak T (K) | Peak pressure (Pa) | Sphere crossing (s) | Final mass (kg) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Heating only | 1/128 | 13,847.853201 | 13,148,214.221 | 14.893608913 | 1,727.875959 |
+| Heating only | 1/256 | 13,847.857884 | 13,148,214.190 | 14.893609412 | 1,727.875959 |
+| Ablation | 1/128 | 2,000 | 10,775,677.906 | 37.995125592 | 189.928507 |
+| Ablation | 1/256 | 2,000 | 10,775,734.703 | 37.995129682 | 189.928504 |
+
+The uncapped peak changed by 3.38 × 10⁻⁷ relative to the finer run.
+Its extreme temperature illustrates the effect of suppressing mass loss.
+The ablation peak is fixed by construction, so the tests also compare
+temperature and mass at shared times before either endpoint.
+
+| Maximum absolute difference at shared times | Height (m) | Earth-relative speed (m/s) | Temperature (K) | Mass (kg) |
+| --- | ---: | ---: | ---: | ---: |
+| Heating only | 8.22 × 10⁻⁴ | 1.44 × 10⁻⁴ | 1.20 × 10⁻⁴ | 0 |
+| Ablation | 1.25 × 10⁻³ | 8.51 × 10⁻⁵ | 3.08 × 10⁻⁵ | 3.24 × 10⁻⁵ |
+
+With ablation, the relative change in peak pressure was 5.27 × 10⁻⁶.
+Crossing time changed by 4.09 × 10⁻⁶ s and final mass by 3.69 × 10⁻⁶ kg.
+These differences meet the
+0.1% and 0.01 s targets, so the example retains **1/128 s**.
+
+The [tests](../physics/src/meteor_entry/tests.rs) measured a 1.74 × 10⁻¹² K
+error for 50 MW applied over 1 s. In isolated radiation tests starting at
+150 and 500 K, the residuals from 220 K after 5,000 steps of 1,000 s were
+3.05 × 10⁻⁷ and 2.04 × 10⁻⁷ K. A separate near-cutoff case verified one
+refined `minimum_mass` event. All three checks below passed, including
+19 physics tests. Offline CSV checks found 1,908 heating-only and 4,865
+ablation samples, each run ending with a single `sphere_crossing`.
+With thermal effects disabled, every original CSV column matched the
+Phase 1 output exactly in both atmospheres.
 
 ## Phase 3 — Bevy playback and optional fragmentation
 
