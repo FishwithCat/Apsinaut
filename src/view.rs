@@ -9,6 +9,9 @@ use bevy::{
 
 use crate::earth::{RADIUS_M, position_m, render_position};
 
+#[derive(Component)]
+pub struct GlobeLayer;
+
 pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {
@@ -78,12 +81,14 @@ fn setup(
         .with_inverted_winding()
         .unwrap();
     commands.spawn((
+        GlobeLayer,
         Mesh3d(meshes.add(sky)),
         MeshMaterial3d(materials.add(Space {})),
     ));
 }
 
 pub fn navigate(
+    track: Res<crate::ascent::Track>,
     mut orbit: ResMut<Orbit>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -91,6 +96,9 @@ pub fn navigate(
     scroll: Res<AccumulatedMouseScroll>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
+    if track.active() {
+        return;
+    }
     if mouse.pressed(MouseButton::Left) {
         let speed = 0.001 * orbit.altitude_m / RADIUS_M;
         orbit.lon -= motion.delta.x as f64 * speed;
@@ -119,7 +127,8 @@ mod tests {
     #[test]
     fn drag_zoom_and_reset_without_a_renderer() {
         let mut app = App::new();
-        app.init_resource::<Orbit>()
+        app.init_resource::<crate::ascent::Track>()
+            .init_resource::<Orbit>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseMotion>()

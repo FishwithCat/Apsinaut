@@ -13,3 +13,6 @@ bevy = { version = "0.20.1", default-features = false, features = [
 
 [profile.dev]
 debug = 0
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

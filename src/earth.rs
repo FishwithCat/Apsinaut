@@ -24,6 +24,14 @@ pub fn render_position(position_m: DVec3) -> Vec3 {
     (position_m / RADIUS_M).as_vec3()
 }
 
+/// Extra radial displacement in meters for rendering, evaluated once per
+/// terrain vertex from its source elevation above sea level in meters.
+pub(crate) fn terrain_lift_m(elevation_m: f64) -> f64 {
+    let t = ((elevation_m - 1_000.0) / 2_000.0).clamp(0.0, 1.0);
+    let weight = t * t * (3.0 - 2.0 * t);
+    0.5 * weight * elevation_m
+}
+
 pub struct EarthPlugin;
 
 impl Plugin for EarthPlugin {
@@ -65,6 +73,7 @@ fn spawn_earth(
         regional: meshes.add(globe_mesh(REGIONAL)),
     };
     commands.spawn((
+        crate::view::GlobeLayer,
         Name::new("Earth"),
         Mesh3d(earth.orbit.clone()),
         MeshMaterial3d(materials.add(Surface {})),
@@ -91,8 +100,48 @@ fn records(data: &[u8]) -> (&[[u8; 10]], &[[u8; 10]]) {
     items.split_at(count)
 }
 
-fn indices(face: &[u8; 10]) -> [usize; 3] {
+pub(crate) fn indices(face: &[u8]) -> [usize; 3] {
     [0, 2, 4].map(|i| u16::from_le_bytes([face[i], face[i + 1]]) as usize)
+}
+
+/// Per-corner elevation in meters and local shelter for orbital hillshading.
+/// Positions are in mesh units, with the mesh origin given relative to Earth's
+/// center in meters. Evaluate before duplicating corners for flat shading.
+pub(crate) fn terrain_lighting(
+    points: &[Vec3],
+    origin_m: DVec3,
+    unit_m: f64,
+    faces: impl Iterator<Item = [usize; 3]> + Clone,
+) -> Vec<[f32; 2]> {
+    let height: Vec<_> = points
+        .iter()
+        .map(|p| ((origin_m + p.as_dvec3() * unit_m).length() - RADIUS_M).max(0.) as f32)
+        .collect();
+    let mut shelter = vec![[0.0_f32; 2]; points.len()];
+    // Each interior vertex has one outgoing edge per neighbor. Average
+    // signed grades so a valley darkens more than an open planar slope.
+    for [a, b, c] in faces.clone() {
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            let run = points[i].distance(points[j]) * unit_m as f32;
+            let grade = (height[j] - height[i]) / run.max(1.);
+            shelter[i][0] += grade.clamp(-0.05, 0.05);
+            shelter[i][1] += 1.;
+        }
+    }
+    faces
+        .flat_map(|face| {
+            // Share one value across the face to keep the cut edges sharp.
+            let occlusion = face
+                .map(|i| {
+                    let [sum, count] = shelter[i];
+                    (sum / count).max(0.)
+                })
+                .iter()
+                .sum::<f32>()
+                / 3.;
+            face.map(|i| [height[i], occlusion])
+        })
+        .collect()
 }
 
 fn globe_mesh(data: &[u8]) -> Mesh {
@@ -102,8 +151,9 @@ fn globe_mesh(data: &[u8]) -> Mesh {
         .map(|v| {
             let lon = f32::from_le_bytes(v[..4].try_into().unwrap());
             let lat = f32::from_le_bytes(v[4..8].try_into().unwrap());
-            let height = i16::from_le_bytes([v[8], v[9]]);
-            render_position(position_m(lon.into(), lat.into(), height.into())).to_array()
+            let height = f64::from(i16::from_le_bytes([v[8], v[9]]));
+            let display_height = height + terrain_lift_m(height);
+            render_position(position_m(lon.into(), lat.into(), display_height))
         })
         .collect();
 
@@ -115,7 +165,7 @@ fn globe_mesh(data: &[u8]) -> Mesh {
             .to_linear()
             .to_f32_array();
         color[3] = face[9] as f32;
-        positions.extend(indices(face).map(|i| points[i]));
+        positions.extend(indices(face).map(|i| points[i].to_array()));
         colors.extend([color; 3]);
     }
     Mesh::new(
@@ -124,6 +174,15 @@ fn globe_mesh(data: &[u8]) -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_UV_1,
+        terrain_lighting(
+            &points,
+            DVec3::ZERO,
+            RADIUS_M,
+            faces.iter().map(|f| indices(f)),
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -133,6 +192,50 @@ mod tests {
         collections::HashSet,
         f64::consts::{FRAC_PI_2, PI},
     };
+
+    #[test]
+    fn valleys_receive_more_occlusion_than_open_slopes() {
+        let sample = |east: f32, west: f32, sides: f32| {
+            let points = [
+                Vec3::Y * 500.,
+                Vec3::new(1000., 500. + east, 0.),
+                Vec3::new(0., 500. + sides, -1000.),
+                Vec3::new(-1000., 500. + west, 0.),
+                Vec3::new(0., 500. + sides, 1000.),
+            ];
+            let faces = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]];
+            terrain_lighting(&points, DVec3::Y * RADIUS_M, 1., faces.into_iter())
+        };
+        let valley = sample(20., 20., 20.);
+        let slope = sample(20., -20., 0.);
+        // The bowl rises 20 m over 1 km in all four directions. On the
+        // plane the east and west grades cancel. Allow 0.0001 for sphere
+        // curvature and edge length rounding. The first face averages
+        // this center with two exposed vertices.
+        assert!((3. * valley[0][1] - 0.02).abs() < 0.0001);
+        assert!(3. * slope[0][1] < 0.0001);
+        assert_eq!(valley[0][1], valley[1][1]);
+        assert_eq!(valley[0][1], valley[2][1]);
+    }
+
+    #[test]
+    fn only_high_terrain_receives_a_bounded_lift() {
+        // The endpoints and midpoint of the cubic are exact binary fractions.
+        for h in [0., 8., 260., 1_000.] {
+            assert_eq!(terrain_lift_m(h), 0.);
+        }
+        assert_eq!(terrain_lift_m(2_000.), 500.);
+        assert_eq!(terrain_lift_m(3_000.), 1_500.);
+        assert_eq!(terrain_lift_m(8_000.), 4_000.);
+        // Across Earth's elevation range, preserve the ordering of peaks
+        // and never add more than half the original elevation.
+        let mut previous = 0.;
+        for h in (1..=9_000).map(f64::from) {
+            let lift = terrain_lift_m(h);
+            assert!(lift >= previous && lift <= 0.5 * h);
+            previous = lift;
+        }
+    }
 
     #[test]
     fn earth_fixed_axes_and_date_line() {
