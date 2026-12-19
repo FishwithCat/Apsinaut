@@ -1,3 +1,4 @@
+import package::shaders::facets::regional_paint;
 import package::shaders::hillshade::{downhill, hillshade};
 import package::shaders::atmosphere::{atmosphere, sunlight};
 import bevy_pbr::render::{
@@ -47,6 +48,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Alpha encodes negative regional elevation (m), water (1) or sky (2).
     let kind = in.color.a;
     let facet = normalize(cross(dpdy(offset),dpdx(offset)));
+    let pixel = mat2x2(dpdx(offset.xz),dpdy(offset.xz));
+    let shore_width = max(0.001,fwidth(in.uv.x));
     let slope = downhill(offset, in.uv_b.x);
     if kind > 1.5 {
         let star = stars(ray,190.0)*0.76 + stars(ray,317.0)*0.42;
@@ -59,11 +62,18 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let regional = smoothstep(3500.0,22000.0,altitude);
     let local = offset - planet.xyz;
     let radial = normalize(local);
+    let range = length(offset);
+    // Reference resolution keeps facet proportions stable across displays.
+    // Use the sphere normal so fine slopes cannot perturb level selection.
+    let incidence = max(0.055,abs(dot(ray,radial)));
+    let px = 400.0 * view.clip_from_view[1][1] * pow(incidence,0.65) / range;
     let n = normalize(mix(radial,in.world_normal,detail));
     let shore = in.uv.x;
     let local_weight = (1.0-regional)*(1.0-smoothstep(6000.0,15000.0,length(local.xz)));
     let seed = fract(sqrt(in.uv.y)*1.137);
-    let variation = (seed-0.5)*detail;
+    let visible = smoothstep(5.0,36.0,px*in.uv.y);
+    let sparkle = mix(1.0,visible,smoothstep(15.0,135.0,altitude));
+    let variation = (seed-0.5)*detail*sparkle*(1.0-smoothstep(40.0,610.0,altitude));
     let direct = sunlight(local,sun);
     let diffuse = max(dot(sun,n),0.0);
     let light = vec3(0.29,0.38,0.50) + diffuse*direct*vec3(1.16,1.13,1.05);
@@ -105,5 +115,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let teal = vec3(0.016,0.168,0.17)+in.color.rgb*vec3(0.98,0.56,0.34);
         color = mix(color,teal,orbit);
     }
-    return vec4(atmosphere(eye,ray,length(offset),sun,color),1.0);
+    let near = smoothstep(45.0,640.0,altitude) * smoothstep(350.0,3100.0,range);
+    let far = smoothstep(52000.0,192000.0,altitude);
+    let weight = near * (1.0-far) * (1.0-smoothstep(185000.0,330000.0,length(local.xz)));
+    if weight > 0.0 {
+        var coarse = regional_paint(local.xz,kind > 0.5,px,pixel);
+        if kind < 0.5 {
+            let rim = smoothstep(0.22,1.70,shore/shore_width);
+            coarse = mix(vec3(0.96,0.69,0.35),coarse,rim);
+        } else {
+            let shallows = (1.0-smoothstep(0.0,1050.0,-shore))*local_weight;
+            coarse = mix(coarse,vec3(0.067,0.66,0.54),0.64*shallows);
+        }
+        color = mix(color,coarse,weight);
+    }
+    return vec4(atmosphere(eye,ray,range,sun,color),1.0);
 }

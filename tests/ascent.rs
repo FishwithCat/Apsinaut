@@ -63,7 +63,15 @@ fn detects_local_regressions_and_allows_rounding() {
 #[test]
 #[ignore = "requires a graphics adapter with Bevy render support"]
 fn wenchang_ascent() {
-    let names = ["01-ground", "02-low", "03-high", "04-leo"];
+    let names = [
+        "01-ground",
+        "02-low",
+        "turn-09",
+        "turn-10",
+        "turn-11",
+        "03-high",
+        "04-leo",
+    ];
     for name in names {
         for suffix in ["", "-diff"] {
             if let Err(e) = fs::remove_file(format!("target/ascent/{name}{suffix}.png")) {

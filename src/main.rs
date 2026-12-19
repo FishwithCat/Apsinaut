@@ -5,7 +5,8 @@ mod view;
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
-    let capture = std::env::args().any(|arg| arg == "--capture-ascent");
+    let capture = std::env::args()
+        .any(|arg| matches!(arg.as_str(), "--capture-ascent" | "--capture-ascent-video"));
     let mut app = App::new();
     if capture {
         app.add_plugins(

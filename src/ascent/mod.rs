@@ -3,7 +3,10 @@ mod capture;
 mod scenery;
 
 use bevy::{
-    math::DVec3, prelude::*, reflect::TypePath, render::render_resource::AsBindGroup,
+    math::DVec3,
+    prelude::*,
+    reflect::TypePath,
+    render::{render_resource::AsBindGroup, storage::ShaderBuffer},
     shader::ShaderRef,
 };
 
@@ -35,6 +38,8 @@ struct Paint {
     // Earth center relative to the camera, and altitude in meters.
     #[uniform(0)]
     planet: Vec4,
+    #[storage(1, read_only)]
+    facets: Handle<ShaderBuffer>,
 }
 
 impl Material for Paint {

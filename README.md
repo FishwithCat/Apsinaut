@@ -35,7 +35,7 @@ The offscreen test uses the same camera and a 1280 × 800 sRGB target with
 42° vertical field of view. A graphics adapter is required.
 
 ```sh
-# Write four PNGs to target/ascent
+# Write the four presets and the 9, 10 and 11 second turn frames to target/ascent
 cargo run -- --capture-ascent
 # Capture and compare against tests/reference/wenchang
 cargo test --test ascent -- --ignored --nocapture
@@ -47,6 +47,18 @@ overall and 12 per 64 × 64 tile. At most 1% of pixels may differ by more than
 32 levels in any channel. These thresholds allow small edge and rounding
 differences while catching missing local features. Inspect amplified
 `-diff.png` files in `target/ascent` before updating individual baselines.
+
+To record the same 18-second shot at 60 fps, allow 4.12 GiB for the raw
+RGBA frames. Each frame samples the track at its timestamp, independent of
+GPU speed. Keep the [terrain attribution](assets/earth/NOTICE.md) with the video.
+
+```sh
+cargo run -- --capture-ascent-video
+ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/ascent/ascent.rgba \
+  -vf 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p' \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v libx264 -crf 14 \
+  -movflags +faststart -metadata comment="$(cat assets/earth/NOTICE.md)" target/ascent/ascent.mp4
+```
 
 ## Atmospheric scattering
 
@@ -129,9 +141,9 @@ occlusion from the mean signed slope to neighboring vertices and stores one
 value per triangle. This local approximation omits long cast shadows.
 Lighting leaves the geometry and silhouette intact.
 
-During ascent the side light stays fixed in the launch frame. Its contrast
-fades in between 40 and 120 km and tapers off for small projected faces.
-The 8 m, 2 km and 40 km reference frames remained pixel-identical. At 400 km
+During ascent the side light stays fixed in the launch frame. The orbital
+shader's contrast fades in between 40 and 120 km and tapers off for small
+projected faces. The regional shading uses the same light direction. At 400 km
 the central Hainan ridges show distinct sunlit and shaded facets. In globe
 mode the same shading follows the studio light and fades with distance.
 
@@ -154,12 +166,13 @@ with north first, positive east longitude and positive north latitude.
   classes have no elevation datum. Water classification approximates the
   shoreline and cannot resolve tides.
 
-After downloading ETOPO, run the following command. The
+After downloading ETOPO, run both commands. The
 [baker](tools/build_wenchang.py) contains exact tile URLs and SHA-256
 digests. Omit `--download` for an offline rebuild with cached inputs.
 
 ```sh
 uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_wenchang.py --download
+uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_facets.py
 ```
 
 The baker joins the rasters across 111° E before filtering and rejects
@@ -181,8 +194,8 @@ the shore reuse each edge intersection. The triangle count stays fixed
 throughout playback. As faces shrink on screen, their normal and tint
 variations fade. For distant shading the baker averages elevations by
 projected area in larger triangular regions (1.8 km spacing, seed 102),
-separating land and water. The renderer blends from local to regional
-colors over the 3.5–22 km climb.
+separating land and water. These colors provide the underlying surface
+outside the multiscale shading field.
 
 The little-endian file starts with a u32 vertex count. Each vertex stores
 four f32 values for east, up, south in meters and a signed shore field
@@ -198,6 +211,38 @@ the local detail recedes into Hainan at 400 km. The 500 m launch disk
 has about 2.33 times the face density of the 500–1500 m annulus, down
 from 16.6. Tests limit this ratio to three, check the shoreline bend and
 peak relief, and verify winding and shared edges across the visible disk.
+
+### Multiscale shading during ascent
+
+The [shading baker](tools/build_facets.py) builds a separate tree of triangles
+in launch-frame east/south meters. It recursively bisects the longest edge
+near its midpoint (seed 103). Seven samples of the same terrain inputs per
+node give separate land and water averages and a least-squares land slope.
+The 92,305 triangles in `wenchang.bin` still determine the surface, shore
+and silhouette. The shading tree never displaces a vertex.
+
+Each node in `wenchang-facets.bin` contains eight little-endian f32 values.
+The first three encode a line equation whose normal length stores the mean
+of the triangle's minimum altitude and square root of twice its area. The
+fourth points at two consecutive children, or zero for a leaf. The last
+four store land elevation (m), east and south grades, and water depth (m).
+
+The [fragment shader](assets/shaders/facets.wesl) estimates projected width
+from range, field of view and incidence angle, normalized to an 800 px tall
+viewport. The reference widths are 53 px for water, 37 px for lowlands and
+16 px for uplands. Each node passes a smoothly varying share of its lighting
+to its children. A one-pixel coverage estimate softens a crossing edge.
+Local detail fades into this field over 45–640 m altitude and 350–3,100 m
+view range. It gives way to orbital shading over 52–192 km altitude and
+fades out 185–330 km from the launch site.
+
+The 60 fps review used the fixed track above. At [9 s](tests/reference/wenchang/turn-09.png)
+the coastal plain and sea resolve into larger facets. At [10 s](tests/reference/wenchang/turn-10.png)
+the inlet remains legible. At [11 s](tests/reference/wenchang/turn-11.png)
+the inland ridges bring back stronger contrast. The 4–6 s coastal transition
+and the 13–15 s handoff to orbital lighting remain visible as gradual changes
+in color and detail. The 8 m and 400 km presets match the previous captures
+pixel for pixel on the reference system.
 
 ## Verification
 

@@ -2,7 +2,10 @@
 use super::{Layer, Paint};
 use crate::earth::{RADIUS_M, indices, terrain_lift_m, terrain_lighting};
 use bevy::{
-    asset::RenderAssetUsages, math::DVec3, prelude::*, render::render_resource::PrimitiveTopology,
+    asset::RenderAssetUsages,
+    math::DVec3,
+    prelude::*,
+    render::{render_resource::PrimitiveTopology, storage::ShaderBuffer},
 };
 
 // The patch origin is on the coast. Measure elevation along Earth's radius
@@ -13,6 +16,8 @@ fn terrain_vertex(local: Vec3) -> Vec3 {
     let lift = terrain_lift_m(radius - RADIUS_M);
     (local.as_dvec3() + radial * (lift / radius)).as_vec3()
 }
+
+const FACETS: &[u8] = include_bytes!("../../assets/earth/wenchang-facets.bin");
 
 fn terrain() -> Mesh {
     let data = include_bytes!("../../assets/earth/wenchang.bin");
@@ -69,8 +74,15 @@ pub(super) fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Paint>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let paint = materials.add(Paint { planet: Vec4::ZERO });
+    let paint = materials.add(Paint {
+        planet: Vec4::ZERO,
+        facets: buffers.add(ShaderBuffer::new(
+            FACETS.to_vec(),
+            RenderAssetUsages::RENDER_WORLD,
+        )),
+    });
     let mut sky = Sphere::new(10_000_000.)
         .mesh()
         .ico(2)
@@ -97,6 +109,32 @@ mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
     use std::collections::HashSet;
+
+    #[test]
+    fn facet_tree_is_complete_and_within_shader_limits() {
+        // Each GPU node consists of two little-endian vec4<f32> records.
+        let (nodes, tail) = FACETS.as_chunks::<32>();
+        assert!(tail.is_empty());
+        let mut depth = vec![0; nodes.len()];
+        depth[0] = 1;
+        for (i, node) in nodes.iter().enumerate() {
+            let data = node.as_chunks::<4>().0;
+            let values = std::array::from_fn::<_, 8, _>(|j| f32::from_le_bytes(data[j]));
+            assert!(values.iter().all(|v| v.is_finite()));
+            let [x, y, _, first, land, _, _, depth_m] = values;
+            assert!(x.hypot(y) > 0. && land >= 0. && depth_m >= 0.);
+            assert!((1..=36).contains(&depth[i]));
+            if first != 0. {
+                let child = first as usize;
+                // The baker restricts indices to exactly representable integers.
+                assert_eq!(child as f32, first);
+                assert!(child > i && child + 1 < nodes.len());
+                assert_eq!(&depth[child..=child + 1], &[0, 0]);
+                depth[child] = depth[i] + 1;
+                depth[child + 1] = depth[i] + 1;
+            }
+        }
+    }
 
     #[test]
     fn distant_peaks_use_radial_elevation() {
