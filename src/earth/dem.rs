@@ -4,15 +4,25 @@ mod cog;
 use super::RADIUS_M;
 use bevy::math::DVec3;
 use cog::{Source, Tile};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
 
 const RADIUS: f64 = 132_000.;
 pub const OVERVIEW_M: f64 = 600_000.;
 pub const MAX_ZOOM_M: f64 = 650_000.;
+const REFRESH_M: f64 = 2500.;
+const NATIVE_M: f64 = 4000.;
 const FINE_RADIUS_M: f64 = 7_500.;
+const BLOCK_RADIUS_M: f64 = FINE_RADIUS_M + 1000.;
 const COVERAGE: &[u8; 360 * 180] = include_bytes!("../../assets/earth/coverage.bin");
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct Cell {
     west: i32,
     south: i32,
@@ -56,6 +66,41 @@ impl Cell {
     }
 }
 
+/// Plan the same discrete sea-level subpoints as the renderer, including
+/// adjacent overview cells. Inputs are Earth-fixed meters on the reference sphere.
+pub(crate) fn prepare(points: &[DVec3], download: bool) -> Result<(), String> {
+    let mut cells = std::collections::BTreeMap::<Cell, Vec<[f64; 2]>>::new();
+    for &point in points {
+        let location = geographic(point);
+        for (cell, _) in Region::footprint(location).1 {
+            cells.entry(cell).or_default().push(cell.uv(location));
+        }
+    }
+    let mut total = 0;
+    let mut cached = 0;
+    for (&cell, positions) in &cells {
+        // Each tile gets its own network budget. Retry by resuming the cache.
+        let (bytes, existing) = Source::new(Arc::default())
+            .prepare(cell, positions, download)
+            .map_err(|e| format!("Terrain cell ({}, {}) failed: {e}", cell.west, cell.south))?;
+        total += bytes;
+        cached += existing;
+    }
+    let status = if download {
+        "Verified offline"
+    } else {
+        "Estimated"
+    };
+    println!(
+        "{status} | sites {} | tiles {} | {total} bytes ({:.2} MiB) | {cached} bytes already cached | {} new bytes",
+        points.len(),
+        cells.len(),
+        total as f64 / 1_048_576.,
+        total - cached
+    );
+    Ok(())
+}
+
 pub fn smooth(a: f64, b: f64, value: f64) -> f64 {
     let t = ((value - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -93,18 +138,31 @@ fn overview([lon, lat]: [f64; 2]) -> f64 {
     h + (row((y as usize + 1).min(HEIGHT - 1)) - h) * y.fract()
 }
 
+type Tiles = HashMap<Cell, Arc<Tile>>;
+
+#[derive(Clone)]
 pub struct Region {
     center: DVec3,
     radius: f64,
-    tiles: HashMap<Cell, Tile>,
+    tiles: Tiles,
 }
 
 impl Region {
-    /// Load the nearest cells first. Bound the fan of longitudinal tiles
-    /// at the poles even if the entire parallel fits inside the footprint.
+    #[cfg(test)]
     pub fn load(center: DVec3) -> Self {
-        let source = Source::new();
-        let location = geographic(center);
+        Self::load_from(center, &Source::new(Arc::default()))
+    }
+
+    #[cfg(test)]
+    fn load_from(center: DVec3, source: &Source) -> Self {
+        let mut result = None;
+        Self::stream(center, Tiles::new(), source, |r| result = Some(r));
+        result.unwrap()
+    }
+
+    /// Nearest cells first. Bound the fan of longitudinal tiles at the
+    /// poles even if the entire parallel fits inside the footprint.
+    fn footprint(location: [f64; 2]) -> (f64, Vec<(Cell, f64)>) {
         let focus = Cell::at(location);
         let mut jobs = Vec::new();
         let mut radius = if location[1].abs() > 88. {
@@ -139,44 +197,63 @@ impl Region {
                 let key = Cell::at([location[0] + n as f64 * 45., location[1]]);
                 jobs.push((key, 0.));
             }
+            jobs.sort_by(|a, b| a.1.total_cmp(&b.1));
         } else if jobs.len() > 12 {
             // Shrink the overview at high latitude before the first
             // unloaded meridian. Keep native data around the destination.
             radius = radius.min(jobs[12].1.max(9000.));
             jobs.truncate(12);
         }
-        let mut tiles = HashMap::new();
-        for batch in jobs.chunks(3) {
-            std::thread::scope(|scope| {
-                let workers: Vec<_> = batch
-                    .iter()
-                    .map(|&(cell, _)| {
-                        let src = &source;
-                        scope.spawn(move || {
-                            for (bit, spacing) in [(1, 30), (2, 90)] {
-                                if cell.coverage() & bit == 0 {
-                                    continue;
-                                }
-                                match Tile::load(src, cell, spacing, cell.uv(location)) {
-                                    Ok(tile) => return Some((cell, tile)),
-                                    Err(e) => eprintln!("{}: {e}", cell.name(spacing)),
-                                }
-                            }
-                            None
-                        })
-                    })
-                    .collect();
-                for worker in workers {
-                    if let Ok(Some((key, tile))) = worker.join() {
-                        tiles.insert(key, tile);
-                    }
-                }
-            })
-        }
-        Self {
+        (radius, jobs)
+    }
+
+    fn stream(center: DVec3, cached: Tiles, source: &Source, mut publish: impl FnMut(Self)) {
+        let location = geographic(center);
+        let (radius, mut jobs) = Self::footprint(location);
+        // Preserve decoded tiles across nearby requests. The retained set
+        // is bounded by this footprint, even on a long flight.
+        let mut region = Self {
             center,
             radius,
-            tiles,
+            tiles: HashMap::new(),
+        };
+        jobs.retain(|&(cell, _)| {
+            if let Some(tile) = cached.get(&cell)
+                && tile.covers(cell, cell.uv(location))
+            {
+                region.tiles.insert(cell, tile.clone());
+                false
+            } else {
+                true
+            }
+        });
+        // Finish the footprint of native samples before fetching distant
+        // overviews. This includes neighboring cells at seams and corners.
+        let local = jobs.partition_point(|&(_, distance)| distance < BLOCK_RADIUS_M);
+        for (first, group) in [(true, &jobs[..local]), (false, &jobs[local..])] {
+            let before = region.tiles.len();
+            for batch in group.chunks(3) {
+                if source.cancelled() {
+                    return;
+                }
+                std::thread::scope(|scope| {
+                    let workers: Vec<_> = batch
+                        .iter()
+                        .map(|&(cell, _)| {
+                            scope
+                                .spawn(move || source.tile(cell, location).map(|tile| (cell, tile)))
+                        })
+                        .collect();
+                    for worker in workers {
+                        if let Ok(Some((key, tile))) = worker.join() {
+                            region.tiles.insert(key, tile);
+                        }
+                    }
+                });
+            }
+            if first || region.tiles.len() > before {
+                publish(region.clone());
+            }
         }
     }
 
@@ -208,7 +285,7 @@ impl Region {
         if cell.coverage() == 0 {
             return Some(0.);
         }
-        let fine = (1. - smooth(4000., FINE_RADIUS_M, distance)) as f32;
+        let fine = (1. - smooth(NATIVE_M, FINE_RADIUS_M, distance)) as f32;
         let Some(tile) = self.tiles.get(&cell) else {
             return if cell.south == -90 {
                 self.polar_estimate(location, fine)
@@ -250,61 +327,149 @@ impl Region {
     }
 }
 
-/// Keep a single request in flight. A completed patch is faded in using
-/// absolute positions, so moving the render origin never moves the samples.
+// The worker publishes a local footprint and then the wider region. If
+// both arrive within a frame, only the latest needs a mesh update.
+struct Job {
+    center: DVec3,
+    result: Arc<Mutex<Option<Region>>>,
+    cancelled: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+impl Job {
+    fn start(center: DVec3, cached: Tiles) -> Self {
+        let result = Arc::new(Mutex::new(None));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let output = result.clone();
+        let stop = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            Region::stream(center, cached, &Source::new(stop), |region| {
+                *output.lock().unwrap() = Some(region);
+            });
+        });
+        Self {
+            center,
+            result,
+            cancelled,
+            worker,
+        }
+    }
+}
+
+/// Predict the sea-level subpoint in Earth-fixed meters. Ignore jumps and
+/// rapid mouse drags. Cap the lead inside the native-resolution plateau so
+/// a sudden stop still leaves the observer covered.
+fn forecast(focus: DVec3, motion: DVec3, previous: DVec3, delta: f64) -> Option<DVec3> {
+    if motion == DVec3::ZERO {
+        return Some(focus);
+    }
+    let velocity = motion / delta;
+    if !velocity.is_finite() || velocity.length() > 10_000. {
+        return None;
+    }
+    // An isolated move between still camera poses has no forward track.
+    if motion.dot(previous) <= 0. {
+        return Some(focus);
+    }
+    let lead = (velocity * 2.).clamp_length_max(REFRESH_M - 100.);
+    Some((focus + lead).normalize() * RADIUS_M)
+}
+
 #[derive(bevy::prelude::Resource, Default)]
 pub(crate) struct Stream {
-    job: Option<std::thread::JoinHandle<Region>>,
+    job: Option<Job>,
+    // At most one cancelled batch can be finishing blocking HTTP reads.
+    retiring: Option<JoinHandle<()>>,
     current: Option<Region>,
     previous: Option<Region>,
     blend: f64,
     pub revision: u64,
     pub waiting: bool,
     pub ground_m: f64,
-    candidate: Option<DVec3>,
-    settled_s: f64,
+    last: Option<DVec3>,
+    motion: DVec3,
     enabled: bool,
 }
 
 impl Stream {
     pub fn update(&mut self, focus: DVec3, requested: bool, delta: f64) {
+        if let Some(center) = self.advance(focus, requested, delta) {
+            let cached = self
+                .current
+                .as_ref()
+                .map(|r| r.tiles.clone())
+                .unwrap_or_default();
+            self.job = Some(Job::start(center, cached));
+        }
+    }
+
+    // Decide what to request separately from starting I/O so a recorded
+    // trajectory can drive the scheduler with controlled response times.
+    fn advance(&mut self, focus: DVec3, requested: bool, delta: f64) -> Option<DVec3> {
         if self.enabled != requested {
             self.enabled = requested;
             self.revision += 1;
         }
-        if self.job.as_ref().is_some_and(|j| j.is_finished()) {
-            let result = self.job.take().unwrap().join();
-            if let Ok(region) = result
-                && region.center.distance(focus) <= 2500.
-            {
-                self.previous = self.current.take();
-                self.current = Some(region);
-                self.blend = 0.;
-                self.revision += 1;
-            }
-        }
-        let missing = self
-            .current
-            .as_ref()
-            .is_none_or(|r| r.center.distance(focus) > 2500.);
-        self.waiting = requested && missing;
-        // Do not launch a download for every point crossed during a drag.
-        if !self.waiting {
-            self.candidate = None;
-        } else if self.candidate.is_none_or(|p| p.distance(focus) > 750.) {
-            self.candidate = Some(focus);
-            self.settled_s = 0.;
-        }
-        self.settled_s += delta;
-        if self.waiting && self.job.is_none() && self.settled_s >= 0.18 {
-            self.job = Some(std::thread::spawn(move || Region::load(focus)));
-        }
+        let motion = focus - self.last.replace(focus).unwrap_or(focus);
+        let target = forecast(focus, motion, self.motion, delta);
+        self.motion = motion;
+        self.poll(focus, target);
         if self.current.is_some() && self.blend < 1. {
-            self.blend = (self.blend + delta / 0.85).min(1.);
+            // At high ground speeds finish the fade within 2 km of travel,
+            // before the next region needs to take over.
+            let step = (delta / 0.85).max(motion.length() / 2000.);
+            self.blend = (self.blend + step).min(1.);
             if self.blend == 1. {
                 self.previous = None;
             }
             self.revision += 1;
+        }
+        let missing = |p| {
+            self.current
+                .as_ref()
+                .is_none_or(|r| r.center.distance(p) > REFRESH_M)
+        };
+        self.waiting = requested && missing(focus);
+        target.filter(|&p| requested && self.job.is_none() && (self.waiting || missing(p)))
+    }
+
+    fn poll(&mut self, focus: DVec3, target: Option<DVec3>) {
+        if self.retiring.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.retiring = None;
+        }
+        let Some(job) = &self.job else { return };
+        // A slow peripheral overview must not block the next native footprint.
+        let peripheral = self
+            .current
+            .as_ref()
+            .is_some_and(|r| r.center == job.center);
+        if !self.enabled
+            || job.center.distance(focus) > NATIVE_M
+            || (peripheral && target.is_some_and(|p| job.center.distance(p) > REFRESH_M))
+        {
+            job.cancelled.store(true, Ordering::Relaxed);
+        }
+        // Read completion first so the last publication cannot be lost.
+        let finished = job.worker.is_finished();
+        if job.cancelled.load(Ordering::Relaxed) {
+            if finished {
+                self.job = None;
+            } else if self.retiring.is_none() {
+                self.retiring = Some(self.job.take().unwrap().worker);
+            }
+            return;
+        }
+        // Never interrupt a fade with a second arrival.
+        if self.current.is_some() && self.blend < 1. {
+            return;
+        }
+        if let Some(region) = job.result.lock().unwrap().take() {
+            self.previous = self.current.take();
+            self.current = Some(region);
+            self.blend = 0.;
+        }
+        if finished {
+            self.job = None;
         }
     }
 
@@ -313,7 +478,7 @@ impl Stream {
     }
 
     pub fn ready(&self) -> bool {
-        !self.waiting && (self.current.is_none() || self.blend == 1.)
+        !self.enabled || (!self.waiting && self.job.is_none() && self.blend == 1.)
     }
 
     pub fn status(&self, focus: DVec3) -> &'static str {
@@ -386,6 +551,20 @@ impl Stream {
 }
 
 #[cfg(test)]
+pub(crate) fn prepare_wenchang() {
+    static PREPARE: std::sync::Once = std::sync::Once::new();
+    PREPARE.call_once(|| {
+        assert!(
+            std::process::Command::new("python3")
+                .arg("tools/prepare_ascent.py")
+                .status()
+                .unwrap()
+                .success()
+        );
+    });
+}
+
+#[cfg(test)]
 impl Stream {
     pub(crate) fn loaded(region: Region) -> Self {
         Self {
@@ -396,12 +575,23 @@ impl Stream {
         }
     }
 
+    pub(crate) fn wenchang_fixture(center: DVec3) -> Self {
+        Self::loaded(Region::load_from(center, &Source::fixture()))
+    }
+
     pub(crate) fn flat(center: DVec3, height: f32) -> Self {
+        Self::synthetic(center, |_| height)
+    }
+
+    pub(crate) fn synthetic(center: DVec3, elevation: impl Fn(i32) -> f32) -> Self {
         let focus = Cell::at(geographic(center));
         let mut tiles = HashMap::new();
         for south in (focus.south - 1).max(-90)..=(focus.south + 1).min(89) {
             for west in -180..180 {
-                tiles.insert(Cell { west, south }, Tile::constant(height));
+                tiles.insert(
+                    Cell { west, south },
+                    Arc::new(Tile::constant(elevation(west))),
+                );
             }
         }
         Self::loaded(Region {
@@ -444,16 +634,102 @@ mod tests {
         assert!(overview([86.925, 27.9881]) > 5000.);
     }
 
+    // Hold the worker until the test delivers a response at a specific tick.
+    fn pending(center: DVec3) -> (Job, std::sync::mpsc::Sender<()>) {
+        let (send, receive) = std::sync::mpsc::channel();
+        let job = Job {
+            center,
+            result: Arc::default(),
+            cancelled: Arc::default(),
+            worker: std::thread::spawn(move || {
+                let _ = receive.recv();
+            }),
+        };
+        (job, send)
+    }
+
+    #[test]
+    fn local_footprint_unblocks_descent_before_peripheral_reads_finish() {
+        let p = position_m(1., 0., 0.);
+        let (job, _hold) = pending(p);
+        *job.result.lock().unwrap() = Stream::flat(p, 100.).current;
+        let mut stream = Stream {
+            job: Some(job),
+            ..Default::default()
+        };
+        assert_eq!(stream.advance(p, true, 0.85), None);
+        assert!(!stream.waiting);
+        assert!(!stream.ready(), "capture still needs the wider region");
+        let cancelled = stream.job.as_ref().unwrap().cancelled.clone();
+        let next = position_m(1. + 3000. / RADIUS_M, 0., 0.);
+        assert_eq!(stream.advance(next, true, 0.5), Some(next));
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(stream.retiring.is_some());
+    }
+
+    #[test]
+    fn ground_track_keeps_native_coverage_across_the_date_line() {
+        // Synthetic stress cases, not a vehicle model. Each request takes
+        // exactly nine 60 Hz ticks (150 ms), independent of machine speed.
+        for speed in [300., 1500., 7800.] {
+            let point = |i: u32| {
+                let distance = speed * (f64::from(i) / 60. - 6.);
+                let lat = 66.25_f64.to_radians();
+                position_m(
+                    std::f64::consts::PI + distance / (RADIUS_M * lat.cos()),
+                    lat,
+                    0.,
+                )
+            };
+            let mut stream = Stream::flat(point(0), 100.);
+            let tiles = stream.current.as_ref().unwrap().tiles.clone();
+            let mut response = None;
+            let mut requests = 0;
+            for i in 0..=720 {
+                if response.as_ref().is_some_and(|(tick, _)| *tick == i) {
+                    drop(response.take());
+                    let job = stream.job.as_ref().unwrap();
+                    while !job.worker.is_finished() {
+                        std::thread::yield_now();
+                    }
+                    *job.result.lock().unwrap() = Some(Region {
+                        center: job.center,
+                        radius: RADIUS,
+                        tiles: tiles.clone(),
+                    });
+                }
+                let focus = point(i);
+                if let Some(center) = stream.advance(focus, true, 1. / 60.) {
+                    assert!(response.is_none());
+                    assert!((center - focus).dot(point(i + 1) - focus) > 0.);
+                    let (job, hold) = pending(center);
+                    stream.job = Some(job);
+                    response = Some((i + 9, hold));
+                    requests += 1;
+                }
+                assert!(!stream.waiting, "{speed} m/s at tick {i}");
+                // Constant samples and unit coverage give an exact result.
+                assert_eq!(stream.sample(focus), (100., 1.));
+                for region in stream.current.iter().chain(&stream.previous) {
+                    assert!(region.center.distance(focus) < NATIVE_M);
+                }
+            }
+            // One initial lookahead plus at most one refresh per 2.5 km.
+            assert!(requests > 0 && requests <= 1 + (speed * 12. / REFRESH_M) as usize);
+        }
+    }
+
     #[test]
     fn a_stale_download_cannot_replace_the_new_target() {
         let old = position_m(0., 0., 0.);
         let new = position_m(1., 0., 0.);
-        let job = std::thread::spawn(move || Region {
+        let job = Job {
             center: old,
-            radius: RADIUS,
-            tiles: HashMap::new(),
-        });
-        while !job.is_finished() {
+            result: Arc::new(Mutex::new(Stream::flat(old, 0.).current)),
+            cancelled: Arc::default(),
+            worker: std::thread::spawn(|| ()),
+        };
+        while !job.worker.is_finished() {
             std::thread::yield_now();
         }
         let mut stream = Stream::flat(new, 1200.);
@@ -475,7 +751,7 @@ mod tests {
         ] {
             let key = Cell { west, south };
             assert_ne!(key.coverage(), 0);
-            tiles.insert(key, Tile::constant(h));
+            tiles.insert(key, Arc::new(Tile::constant(h)));
         }
         let region = Region {
             center: point,

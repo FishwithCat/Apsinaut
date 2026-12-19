@@ -142,7 +142,9 @@ fn drive(
             *orbit = target.at(0.);
             *approach = Approach::Descending(target, 0.);
         }
-        Approach::Descending(target, elapsed) if stream.ready() => {
+        // Once the local footprint is available, blend it during descent.
+        // Distant overview downloads must not pause the camera.
+        Approach::Descending(target, elapsed) if !stream.waiting => {
             let seconds = (elapsed + time.delta_secs_f64()).min(DURATION);
             *orbit = target.at(seconds);
             *approach = if seconds == DURATION {

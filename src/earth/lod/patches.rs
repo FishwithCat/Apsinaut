@@ -5,6 +5,8 @@ use crate::earth::dem::{MAX_ZOOM_M, OVERVIEW_M};
 use bevy::{math::DVec3, prelude::*};
 use std::collections::BTreeMap;
 
+const LOCAL_RADIUS_M: f64 = 128.;
+
 pub(super) struct Patch {
     faces: Vec<usize>,
     center: DVec3,
@@ -111,6 +113,9 @@ struct Input {
 
 struct Resident {
     input: Input,
+    // Keep the displaced surface under the observer for ray tests between
+    // mesh updates. The original input only describes the coarse triangles.
+    refined: Option<(Vec<Site>, Vec<detail::Triangle>)>,
     ground: Option<f64>,
     sampled_at: DVec3,
 }
@@ -148,13 +153,29 @@ impl PatchCache {
         }
         self.resident.resize_with(patches.len(), || None);
         self.remap.resize(planet.sites.len(), usize::MAX);
-        let rebase = self.origin.distance(view.center) > (view.zoom * 0.1).max(128.);
+        let anchored = field.enabled() && view.zoom <= detail::MIN_ZOOM_M;
+        let rebase_distance = if anchored {
+            LOCAL_RADIUS_M
+        } else {
+            (view.zoom * 0.1).max(LOCAL_RADIUS_M)
+        };
+        let rebase = self.origin.distance(view.center) > rebase_distance;
         if rebase {
             self.origin = view.center;
         }
         let up = view.center / RADIUS_M;
         let nominal = view.center + up * view.zoom;
-        let (selection, sites) = planet.surface(nominal, view.focal_px, view.zoom);
+        // Below the sampling floor a 128 m move stays well inside the
+        // full-resolution disk (46 / 0.08 = 575 m). Anchor *all* patches
+        // together, including their base collapse morphs. Visibility and
+        // ground contact still use the actual eye on every frame.
+        let (center, zoom) = if anchored {
+            (self.origin, detail::MIN_ZOOM_M)
+        } else {
+            (view.center, view.zoom)
+        };
+        let selection_eye = center + center / RADIUS_M * zoom;
+        let (selection, sites) = planet.surface(selection_eye, view.focal_px, zoom);
         let mut ground = None;
         let mut touched = Vec::new();
         for (id, patch) in patches.iter().enumerate() {
@@ -191,22 +212,21 @@ impl PatchCache {
                 }
                 continue;
             }
-            let near = patch.center.distance(view.center) <= patch.radius + OVERVIEW_M;
-            input.detail = (near && field.enabled() && view.zoom < MAX_ZOOM_M).then(|| {
-                (
-                    view.center,
-                    view.zoom.max(detail::MIN_ZOOM_M),
-                    field.revision,
-                )
-            });
+            let near = patch.center.distance(center) <= patch.radius + OVERVIEW_M;
+            input.detail = (near && field.enabled() && zoom < MAX_ZOOM_M).then_some((
+                center,
+                zoom,
+                field.revision,
+            ));
             if let Some(resident) = slot
                 && !rebase
                 && resident.input == *input
             {
-                // With streaming disabled a small lateral move can retain
-                // every vertex while crossing a slope or a patch boundary.
+                // A lateral move can cross a slope or a patch boundary.
                 if resident.sampled_at != view.center {
-                    resident.ground = if near {
+                    resident.ground = if let Some((sites, triangles)) = &resident.refined {
+                        detail::contact(sites, triangles, up)
+                    } else if near && input.detail.is_none() {
                         detail::contact(&input.sites, &input.triangles, up)
                     } else {
                         None
@@ -229,6 +249,7 @@ impl PatchCache {
                     contact,
                 )
             };
+            let mut refined = None;
             let (mesh, contact) = if let Some((center, zoom, _)) = input.detail {
                 let mut vertices = input.sites.clone();
                 let (triangles, influence) = detail::Detail {
@@ -237,7 +258,11 @@ impl PatchCache {
                     zoom,
                 }
                 .refine(&mut vertices, &input.triangles);
-                build(&vertices, &triangles, &influence)
+                let result = build(&vertices, &triangles, &influence);
+                if anchored && patch.center.distance(center) <= patch.radius + LOCAL_RADIUS_M {
+                    refined = Some((vertices, triangles));
+                }
+                result
             } else {
                 build(&input.sites, &input.triangles, &[])
             };
@@ -245,6 +270,7 @@ impl PatchCache {
             changes.push((id, (mesh.count_vertices() > 0).then_some(mesh)));
             let next = Resident {
                 input: std::mem::take(input),
+                refined,
                 ground: contact,
                 sampled_at: view.center,
             };

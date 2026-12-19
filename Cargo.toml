@@ -28,3 +28,10 @@ opt-level = 2
 # Interleaving terrain vertices is on the interactive upload path.
 [profile.dev.package.bevy_mesh]
 opt-level = 3
+
+# Decode cached Copernicus blocks at interactive speeds in development.
+[profile.dev.package.tiff]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

@@ -465,21 +465,15 @@ mod tests {
 
     fn landing_mesh(planet: &Planet, center: DVec3, field: &Stream, zoom: f64) -> (Mesh, DVec3) {
         let mut cache = PatchCache::default();
-        let frame = cache.update(
-            planet,
-            View {
-                center,
-                zoom,
-                focal_px: 1042.,
-                forward: -center.normalize(),
-                half_angle: 0.65,
-            },
-            field,
-        );
+        let frame = cache.update(planet, view_at(center, zoom), field);
         let offset = super::super::render_position(cache.origin - frame.eye);
+        let meshes = frame.changes.iter().filter_map(|(_, m)| m.as_ref());
+        (relative_mesh(meshes, offset), frame.eye)
+    }
+
+    fn relative_mesh<'a>(meshes: impl Iterator<Item = &'a Mesh>, offset: Vec3) -> Mesh {
         let mut vertices = Vec::new();
-        for (_, mesh) in frame.changes {
-            let Some(mesh) = mesh else { continue };
+        for mesh in meshes {
             let points = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION)
                 .unwrap()
@@ -491,11 +485,49 @@ mod tests {
                     .map(|p| (Vec3::from_array(*p) + offset).to_array()),
             );
         }
-        (
-            Mesh::new(PrimitiveTopology::TriangleList, default())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices),
-            frame.eye,
-        )
+        Mesh::new(PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+    }
+
+    #[test]
+    fn lateral_descent_tracks_cached_slopes_through_a_rebase() {
+        let lat = 66.25_f64.to_radians();
+        let point = |east_m: f64| {
+            position_m(
+                179.75_f64.to_radians() + east_m / (RADIUS_M * lat.cos()),
+                lat,
+                0.,
+            )
+        };
+        // The two-post synthetic tiles interpolate across the date line,
+        // producing a slope instead of a constant ground correction.
+        let field = Stream::synthetic(point(0.), |west| if west < 0 { 2000. } else { 0. });
+        let mut cache = PatchCache::default();
+        let mut meshes = std::collections::HashMap::new();
+        let mut last_ground = 0.;
+        for (east, height, rebuild) in [
+            (0., 60., true),
+            (120., 30., false),
+            (140., 8., true),
+            (240., 1.8, false),
+        ] {
+            let frame = cache.update(globe(), view_at(point(east), height), &field);
+            assert_eq!(!frame.changes.is_empty(), rebuild);
+            for (id, mesh) in frame.changes {
+                if let Some(m) = mesh {
+                    meshes.insert(id, m);
+                } else {
+                    meshes.remove(&id);
+                }
+            }
+            let offset = super::super::render_position(cache.origin - frame.eye);
+            let mesh = relative_mesh(meshes.values(), offset);
+            // A millimeter allows for f32 subtraction at a 1 km elevation.
+            assert!((rendered_clearance(&mesh, frame.eye) - height).abs() < 0.001);
+            let ground = frame.eye.length() - RADIUS_M - height;
+            assert!(ground > last_ground);
+            last_ground = ground;
+        }
     }
 
     fn rendered_clearance(mesh: &Mesh, actual: DVec3) -> f64 {
@@ -684,5 +716,62 @@ mod tests {
         assert_eq!(relief_weight(8.), 0.);
         assert_eq!(relief_weight(70_000.), 0.5);
         assert_eq!(relief_weight(400_000.), 1.);
+    }
+
+    #[test]
+    #[ignore = "Wenchang DEM fixture and wall-clock measurements"]
+    fn descent_cost() {
+        use std::time::Instant;
+        crate::earth::dem::prepare_wenchang();
+        let planet = globe();
+        let point = |east_m: f64| {
+            let lat = 19.60392_f64.to_radians();
+            position_m(
+                110.95113_f64.to_radians() + east_m / (RADIUS_M * lat.cos()),
+                lat,
+                0.,
+            )
+        };
+        let start = Instant::now();
+        let field = Stream::wenchang_fixture(point(0.));
+        println!("Load {:?}, {}", start.elapsed(), field.status(point(0.)));
+        assert_eq!(field.status(point(0.)), "GLO-30");
+        for (height, descent, speed) in [
+            (12000., 500., 1500.),
+            (1200., 100., 300.),
+            (60., 8., 12.),
+            (1200., 100., 0.),
+        ] {
+            let mut cache = PatchCache::default();
+            let mut times = Vec::new();
+            let mut uploads = Vec::new();
+            for i in 0..=120 {
+                let t = f64::from(i) / 60.;
+                let view = view_at(point(t * speed), height - t * descent);
+                let start = Instant::now();
+                let frame = cache.update(planet, view, &field);
+                if i > 0 {
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                    uploads.push(
+                        frame
+                            .changes
+                            .iter()
+                            .filter_map(|(_, m)| m.as_ref())
+                            .map(Mesh::count_vertices)
+                            .sum::<usize>(),
+                    );
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            uploads.sort();
+            println!(
+                "{height} m, {speed} m/s: CPU median {:.2} ms p95 {:.2} ms max {:.2} ms; vertices median {} mean {}",
+                times[59],
+                times[113],
+                times[119],
+                uploads[59],
+                uploads.iter().sum::<usize>() / 120
+            );
+        }
     }
 }

@@ -8,7 +8,30 @@ mod view;
 use bevy::{app::ScheduleRunnerPlugin, prelude::*, window::ExitCondition, winit::WinitPlugin};
 
 fn main() -> AppExit {
-    let args: Vec<_> = std::env::args().collect();
+    let args: Vec<_> = std::env::args().filter(|arg| arg != "--offline").collect();
+    if let Some(mode) = args.get(1)
+        && matches!(mode.as_str(), "--terrain-size" | "--prepare-terrain")
+    {
+        let (coords, remainder) = args[2..].as_chunks::<2>();
+        if coords.is_empty() || !remainder.is_empty() {
+            eprintln!("Expected one or more longitude latitude pairs in degrees");
+            return AppExit::error();
+        }
+        let points = coords
+            .iter()
+            .map(|pair| landing::Destination::parse(pair).map(|d| d.view(0.).subpoint_m()))
+            .collect::<Result<Vec<_>, _>>();
+        match points
+            .map_err(String::from)
+            .and_then(|sites| earth::dem::prepare(&sites, mode == "--prepare-terrain"))
+        {
+            Ok(()) => return AppExit::Success,
+            Err(e) => {
+                eprintln!("{e}");
+                return AppExit::error();
+            }
+        }
+    }
     let mut capture = args.iter().find_map(|arg| capture::Capture::from_arg(arg));
     let mut landing = None;
     if let Some(i) = args.iter().position(|v| {

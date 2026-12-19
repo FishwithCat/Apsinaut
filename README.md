@@ -89,8 +89,9 @@ cargo run -- --land -43.164 -22.957
 cargo run -- --land 86.925 27.9881
 ```
 
-The descent lasts 16 seconds plus any wait for data. It holds at 400 km
-while loading the destination. The title shows signed coordinates, data
+The descent lasts 16 seconds plus any wait for local data. It holds at 400 km
+until the native footprint has loaded or fallen back. The descent overlaps
+the fade and any remaining overview reads. The title shows signed coordinates, data
 source and, below 20 km, the observer's foot clearance above ground (AGL)
 and the mesh elevation. Drag, scroll or press **Esc** to interrupt. Use the
 arrow keys to look around from a fixed point. A steep slope may fill the
@@ -125,11 +126,19 @@ columns at 180° W. Bits 0 and 1 mark GLO-30 and GLO-90 availability.
 The pinned lists contain 26,450 cells with both resolutions and 25 more
 with GLO-90 alone.
 
-- In free navigation, streaming starts below 650 km after the camera
-  settles. A worker loads up to 12 neighboring cells, three at a time.
-  HTTP range requests fetch the TIFF directory, the coarsest averaged
-  overview and the compressed blocks near the target. A region has a
-  25-second network budget. An obsolete result cannot replace a distant site.
+- Below 650 km the loader prioritizes cells within 8.5 km of the target,
+  then fills in the surrounding overviews. A region contains up to 12 cells
+  loaded three at a time. HTTP range requests fetch the TIFF directory,
+  coarsest overview and compressed blocks near the target. Overlapping
+  regions share decoded tiles when all required native blocks are present.
+  Each region has a 25-second network budget. A superseded worker stops
+  scheduling reads. One retiring batch can finish alongside the active one.
+- During sustained motion the loader extrapolates the Earth-fixed subpoint
+  by two seconds, limited to 2.4 km. It requests a region when the current
+  or predicted point leaves the 2.5 km refresh radius. Speeds above 10 km/s
+  are treated as camera jumps and suspend new requests until motion slows.
+  A result more than 4 km away cannot replace the active terrain. Slow
+  peripheral reads yield to the next local request.
 - Set `APSINAUT_DEM_CACHE` to change the cache directory from `target/dem`.
   Compressed ranges persist until removed. Set `APSINAUT_OFFLINE=1` to use
   only locally cached ranges. The title identifies missing terrain as
@@ -147,10 +156,63 @@ with GLO-90 alone.
   blend spans 4–7.5 km. Each Copernicus region fades into ETOPO across
   its outer half, up to a radius of 132 km. The radius shrinks at high
   latitudes to bound the number of tile reads. New regions fade in over
-  0.85 seconds. The wider ETOPO surface fades into the base mesh between
+  0.85 seconds or 2 km of travel, whichever comes first at constant speed.
+  The wider ETOPO surface fades into the base mesh between
   300 and 600 km from the selected point. The entire layer fades in as
   the camera descends from 650 to 400 km. These rules apply everywhere,
   including along test trajectories.
+
+### Preparing terrain for offline use
+
+Run these commands from the project root. The first two run without a
+window or GPU. The estimator reads a 16 KiB TIFF header per uncached cell.
+The preparation command downloads missing compressed ranges, then reads
+and decodes them with HTTP disabled. Both report logical bytes before
+filesystem allocation, with shared ranges counted once.
+
+```sh
+cargo build
+target/debug/apsinaut --terrain-size 110.95113 19.60392
+target/debug/apsinaut --prepare-terrain 110.95113 19.60392
+target/debug/apsinaut --offline --prepare-terrain 110.95113 19.60392
+target/debug/apsinaut --offline --land 110.95113 19.60392
+```
+
+The default cache is `target/dem`. For storage that survives `cargo clean`,
+set `APSINAUT_DEM_CACHE` to the same directory during preparation and
+flight. The application flag `--offline` and `APSINAUT_OFFLINE=1` both
+disable terrain HTTP requests. Cargo's own offline option only controls
+dependency downloads. Preparation exits with an error on a missing or
+undecodable required range. Interactive flight can still fall back to
+the packaged overview.
+
+Pass additional longitude/latitude pairs in degrees for multiple sites.
+The planner uses the renderer's footprint at each supplied point, with
+GLO-30 where listed and GLO-90 elsewhere. It does not fill gaps between
+waypoints. For a return trajectory, include the projected track and
+possible diversion sites. Allow extra coverage for cross-track motion
+and the 2.4 km prefetch lead.
+
+| Coverage | Storage | Basis |
+| --- | ---: | --- |
+| Embedded Earth mesh, ETOPO overview and coverage index | 8.62 MiB | Already in the executable |
+| Wenchang, 110.95113° E, 19.60392° N | 2.84 MiB | Verified offline, seven tiles |
+| Rio, 43.164° W, 22.957° S | 5.37 MiB | Ten tiles |
+| Everest, 86.925° E, 27.9881° N | 15.43 MiB | Twelve tiles |
+| 100 km / 500 km east from 105° E, 42.2° N | 26.13 / 84.58 MiB | Sampled every 2 km along the parallel, including both ends |
+| Global GLO-90 source rasters | 66.18 GiB | 26,475 complete GeoTIFFs |
+| Global GLO-30 Public with GLO-90 filling gaps | 548.79 GiB | 26,450 plus 25 complete GeoTIFFs |
+
+Site and track sizes use compressed byte counts from the TIFF directories.
+The global rows are source storage comparisons. The runtime consumes the
+range cache, so copying whole TIFFs into that directory will not enable
+offline loading. Totals were measured on 2026-12-19 using the
+[AWS Copernicus DEM 2021 buckets](https://registry.opendata.aws/copernicus-dem/).
+For each cell listed in `coverage.bin`, sum the S3 object size of
+`<tile>/<tile>.tif` at the chosen resolution, excluding auxiliary files,
+previews and metadata. The two totals are 71,064,817,393 and
+589,253,929,212 bytes respectively. Keep the [terrain notices](assets/earth/NOTICE.md)
+with rendered views.
 
 ### Reproducing landing checks
 
@@ -370,6 +432,10 @@ when the observer looks away from the ground.
 
 Every visible patch retains its mesh while its surviving triangles,
 positions, morphs, active detail parameters and DEM revision are unchanged.
+Below the 46 m spacing floor (about 1,353 m AGL), streaming terrain
+uses a shared selection point for up to 128 m of lateral travel. The
+observer stays within the 575 m disk of finest spacing. The ground ray
+tracks the actual subpoint against the cached, displaced triangles.
 The CPU still selects global collapses on a moving frame. Only changed
 patches undergo vertex expansion and upload. All patches share an
 Earth-fixed render origin. The CPU subtracts that origin from vertices in
@@ -464,3 +530,42 @@ acceptance site reached 60.0 FPS at both rates with a 17.4 ms p95 frame
 interval. The cost of rebuilding patches depends on the visible surface.
 These short runs measure throughput on this machine, with the presentation
 rate capped near 60 Hz.
+
+### Near-ground descent checks
+
+Run the scheduler test without a renderer. The timing probe uses the pinned
+Wenchang fixture from the ascent test and requires Python 3 on the first
+and subsequent runs.
+
+```sh
+cargo test --bin apsinaut ground_track
+cargo test --bin apsinaut descent_cost -- --ignored --nocapture
+```
+
+The scheduler test crosses 180° at 66.25° N for 12 seconds at 60 Hz. With
+the first region resident and each synthetic response delayed by 150 ms,
+ground speeds of 300, 1,500 and 7,800 m/s kept both sides of each fade
+within 4 km of their centers. The test assumes a constant course and
+available tiles. A cold network request can exceed the lead time. At
+7,800 m/s the 2.4 km lookahead reaches only about 0.31 seconds ahead.
+
+The probe starts at 110.95113° E, 19.60392° N, looking straight down with
+a 1,042 px focal length and a 0.65 rad culling half-angle. Each row covers
+120 updates after the first mesh, over two seconds of eastward travel.
+Times measure CPU terrain selection and mesh generation with a loaded DEM.
+They exclude network, GPU submission and presentation. One Apple M4
+development run loaded the cached GLO-30 region in 26 ms, down from 76 ms.
+
+| Start height | East / down (m/s) | Median before → after (ms) | After p95 / max (ms) | Mean vertices submitted before → after |
+| --- | --- | --- | --- | --- |
+| 12 km | 1,500 / 500 | 6.42 → 6.16 | 6.60 / 7.01 | 115,251 → 115,251 |
+| 1,200 m | 300 / 100 | 8.28 → 0.50 | 0.82 / 8.20 | 154,136 → 5,138 |
+| 60 m | 12 / 8 | 8.30 → 0.45 | 0.54 / 0.80 | 154,064 → 0 |
+| 1,200 m | 0 / 100 | 7.17 → 0.35 | 0.42 / 0.62 | 130,611 → 0 |
+
+Rebasing still causes occasional full uploads. The 12 km pass remains
+above the reuse threshold. A separate synthetic slope check traverses
+240 m near the date line, including a rebase, with rendered clearance
+within 1 mm of the requested height. The Wenchang noon captures at 400 km,
+2 km and 1.8 m showed no visible gaps. The coastline retains angular edges
+on approach.

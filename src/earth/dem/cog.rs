@@ -11,6 +11,10 @@ use std::{
     fs,
     io::{Cursor, Read},
     path::PathBuf,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tiff::{
@@ -24,32 +28,91 @@ const MAX_TILE_BYTES: usize = 80 * 1024 * 1024;
 
 pub(super) struct Source {
     cache: PathBuf,
-    http: Option<Client>,
+    offline: bool,
     deadline: Instant,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Source {
-    pub fn new() -> Self {
+    pub fn new(cancelled: Arc<AtomicBool>) -> Self {
         let cache = std::env::var_os("APSINAUT_DEM_CACHE")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("target/dem"));
-        let http = if std::env::var_os("APSINAUT_OFFLINE").is_some() {
-            None
-        } else {
-            Client::builder()
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(20))
-                .build()
-                .ok()
-        };
         Self {
+            cancelled,
             cache,
-            http,
+            offline: std::env::var_os("APSINAUT_OFFLINE").is_some()
+                || std::env::args_os().any(|arg| arg == "--offline"),
             deadline: Instant::now() + Duration::from_secs(25),
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self {
+            cache: PathBuf::from("target/acceptance-dem"),
+            offline: true,
+            ..Self::new(Arc::default())
+        }
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn tile(&self, cell: Cell, location: [f64; 2]) -> Option<Arc<Tile>> {
+        for (bit, spacing) in [(1, 30), (2, 90)] {
+            if cell.coverage() & bit == 0 {
+                continue;
+            }
+            match Tile::load(self, cell, spacing, cell.uv(location)) {
+                Ok(tile) => return Some(Arc::new(tile)),
+                Err(_) if self.cancelled() => return None,
+                Err(e) => eprintln!("{}: {e}", cell.name(spacing)),
+            }
+        }
+        None
+    }
+
+    /// Count the cache bytes present before this command, including headers.
+    /// A successful preparation requires decoding from disk with HTTP disabled.
+    pub(super) fn prepare(
+        mut self,
+        cell: Cell,
+        points: &[[f64; 2]],
+        download: bool,
+    ) -> Result<(u64, u64)> {
+        let spacing = if cell.coverage() & 1 != 0 { 30 } else { 90 };
+        let name = cell.name(spacing);
+        let dir = self.cache.join(&name);
+        let present = |offset, len: usize| {
+            fs::metadata(dir.join(format!("{offset}-{len}")))
+                .is_ok_and(|m| m.is_file() && m.len() == len as u64)
+        };
+        let mut total = HEADER as u64;
+        let mut cached = if present(0, HEADER) { total } else { 0 };
+        let header = self.range(&name, spacing, 0, HEADER)?;
+        let plan = Plan::read(&header, cell, spacing, points)?;
+        for (offset, len) in plan.ranges() {
+            total += len as u64;
+            if present(offset, len) {
+                cached += len as u64;
+            } else if download {
+                self.range(&name, spacing, offset, len)?;
+            }
+        }
+        if download {
+            self.offline = true;
+            let stored = self.range(&name, spacing, 0, HEADER)?;
+            plan.decode(&self, &name, spacing, stored)?;
+        }
+        Ok((total, cached))
+    }
+
     fn range(&self, name: &str, spacing: u32, offset: usize, length: usize) -> Result<Vec<u8>> {
+        if self.cancelled() {
+            return Err("DEM request superseded".into());
+        }
         let end = offset.checked_add(length).ok_or("invalid TIFF offset")?;
         if length == 0 || length > 12 * 1024 * 1024 || end > MAX_TILE_BYTES {
             return Err("invalid TIFF range".into());
@@ -61,7 +124,17 @@ impl Source {
         {
             return Ok(data);
         }
-        let http = self.http.as_ref().ok_or("DEM block unavailable offline")?;
+        if self.offline {
+            return Err("DEM block unavailable offline".into());
+        }
+        // Reuse the S3 connection pool across overlapping footprints.
+        static HTTP: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(20))
+                .build()
+        });
+        let http = HTTP.as_ref().map_err(|e| e.to_string())?;
         let remaining = self
             .deadline
             .checked_duration_since(Instant::now())
@@ -89,11 +162,112 @@ impl Source {
             return Err("truncated DEM block".into());
         }
         // A read-only cache must not prevent rendering a valid response.
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        // A retiring request can still be finishing the same byte range.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}.{id}.tmp", std::process::id()));
         if fs::create_dir_all(dir).is_ok() && fs::write(&tmp, &data).is_ok() {
             let _ = fs::rename(tmp, path);
         }
         Ok(data)
+    }
+}
+
+/// Byte ranges from the actual COG directory. Both interactive loading
+/// and offline preparation use the union of blocks needed by the subpoints.
+struct Plan {
+    width: u32,
+    height: u32,
+    stride: u32,
+    levels: usize,
+    overview: (usize, usize),
+    blocks: Vec<Option<(usize, usize)>>,
+}
+
+impl Plan {
+    fn read(header: &[u8], cell: Cell, spacing: u32, points: &[[f64; 2]]) -> Result<Self> {
+        let mut decoder = Decoder::new(Cursor::new(header))?;
+        let (width, height) = decoder.dimensions()?;
+        let (stride, rows) = decoder.chunk_dimensions();
+        if height != if spacing == 30 { 3600 } else { 1200 }
+            || width == 0
+            || width > height
+            || stride != rows
+            || !matches!(stride, 1024 | 2048)
+        {
+            return Err("unexpected Copernicus raster layout".into());
+        }
+        let count = decoder.tile_count()? as usize;
+        if count != (width.div_ceil(stride) * height.div_ceil(rows)) as usize {
+            return Err("invalid tile count".into());
+        }
+        let offsets = decoder.get_tag_u32_vec(Tag::TileOffsets)?;
+        let sizes = decoder.get_tag_u32_vec(Tag::TileByteCounts)?;
+        if offsets.len() != count || sizes.len() != count {
+            return Err("bad COG directory".into());
+        }
+        let mut levels = 0;
+        while decoder.more_images() && levels < 4 {
+            decoder.next_image()?;
+            levels += 1;
+        }
+        if decoder.tile_count()? != 1 {
+            return Err("unsupported COG overview".into());
+        }
+        let overview_offset = decoder.get_tag_u32(Tag::TileOffsets)? as usize;
+        let overview_size = decoder.get_tag_u32(Tag::TileByteCounts)? as usize;
+        let mut blocks = vec![None; count];
+        for &point in points {
+            for i in Tile::needed_blocks(cell, point, width, height, stride) {
+                blocks[i] = Some((offsets[i] as usize, sizes[i] as usize));
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            stride,
+            levels,
+            overview: (overview_offset, overview_size),
+            blocks,
+        })
+    }
+
+    fn ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        std::iter::once(self.overview).chain(self.blocks.iter().flatten().copied())
+    }
+
+    fn decode(
+        &self,
+        source: &Source,
+        name: &str,
+        spacing: u32,
+        mut bytes: Vec<u8>,
+    ) -> Result<Tile> {
+        // Preserve TIFF offsets for the decoder, only filling requested blocks.
+        for (offset, len) in self.ranges() {
+            let data = source.range(name, spacing, offset, len)?;
+            bytes.resize(bytes.len().max(offset + len), 0);
+            bytes[offset..offset + len].copy_from_slice(&data);
+        }
+        let mut decoder = Decoder::new(Cursor::new(bytes.as_slice()))?;
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        for (i, range) in self.blocks.iter().enumerate() {
+            blocks.push(
+                range
+                    .map(|_| Block::read(&mut decoder, i as u32))
+                    .transpose()?,
+            );
+        }
+        for _ in 0..self.levels {
+            decoder.next_image()?;
+        }
+        Ok(Tile {
+            width: self.width,
+            height: self.height,
+            stride: self.stride,
+            blocks,
+            overview: Block::read(&mut decoder, 0)?,
+        })
     }
 }
 
@@ -162,81 +336,44 @@ fn interpolate(
 }
 
 impl Tile {
-    pub fn load(source: &Source, cell: Cell, spacing: u32, focus: [f64; 2]) -> Result<Self> {
-        let name = cell.name(spacing);
-        let header = source.range(&name, spacing, 0, HEADER)?;
-        let mut decoder = Decoder::new(Cursor::new(header.as_slice()))?;
-        let (width, height) = decoder.dimensions()?;
-        let (stride, rows) = decoder.chunk_dimensions();
-        if height != if spacing == 30 { 3600 } else { 1200 }
-            || width == 0
-            || width > height
-            || stride != rows
-            || !matches!(stride, 1024 | 2048)
-        {
-            return Err("unexpected Copernicus raster layout".into());
-        }
-        let count = decoder.tile_count()? as usize;
-        if count != (width.div_ceil(stride) * height.div_ceil(rows)) as usize {
-            return Err("invalid tile count".into());
-        }
-        let offsets = decoder.get_tag_u32_vec(Tag::TileOffsets)?;
-        let sizes = decoder.get_tag_u32_vec(Tag::TileByteCounts)?;
-        if offsets.len() != count || sizes.len() != count {
-            return Err("bad COG directory".into());
-        }
-        let mut levels = 0;
-        while decoder.more_images() && levels < 4 {
-            decoder.next_image()?;
-            levels += 1;
-        }
-        if decoder.tile_count()? != 1 {
-            return Err("unsupported COG overview".into());
-        }
-        let overview_offset = decoder.get_tag_u32(Tag::TileOffsets)? as usize;
-        let overview_size = decoder.get_tag_u32(Tag::TileByteCounts)? as usize;
-        // Keep the original offsets so the TIFF library handles predictor,
-        // endianness and padded edge blocks. Only requested blocks are filled.
-        let mut bytes = header;
-        let mut fill = |offset: usize, len: usize| -> Result<()> {
-            let data = source.range(&name, spacing, offset, len)?;
-            bytes.resize(bytes.len().max(offset + len), 0);
-            bytes[offset..offset + len].copy_from_slice(&data);
-            Ok(())
-        };
-        fill(overview_offset, overview_size)?;
+    // Use the same footprint for reuse and downloads. An overview alone
+    // cannot satisfy a request that just crossed a native block boundary.
+    fn needed_blocks(
+        cell: Cell,
+        focus: [f64; 2],
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> Vec<usize> {
         let columns = width.div_ceil(stride);
+        let fx = focus[0] * f64::from(width);
+        let fy = focus[1] * f64::from(height);
+        let cos = (cell.south as f64 + 0.5).to_radians().cos();
         let mut needed = Vec::new();
-        for i in 0..count {
-            let x = f64::from(i as u32 % columns * stride);
-            let y = f64::from(i as u32 / columns * rows);
-            let fx = focus[0] * f64::from(width);
-            let fy = focus[1] * f64::from(height);
+        for i in 0..columns * height.div_ceil(stride) {
+            let x = f64::from(i % columns * stride);
+            let y = f64::from(i / columns * stride);
             let dx = fx.clamp(x, (x + f64::from(stride)).min(width.into())) - fx;
-            let dy = fy.clamp(y, (y + f64::from(rows)).min(height.into())) - fy;
-            let cos = (cell.south as f64 + 0.5).to_radians().cos();
+            let dy = fy.clamp(y, (y + f64::from(stride)).min(height.into())) - fy;
             let separation = (dx * cos / f64::from(width)).hypot(dy / f64::from(height)) * 111_195.;
-            if separation < super::FINE_RADIUS_M + 1000. {
-                fill(offsets[i] as usize, sizes[i] as usize)?;
-                needed.push(i);
+            if separation < super::BLOCK_RADIUS_M {
+                needed.push(i as usize);
             }
         }
-        let mut decoder = Decoder::new(Cursor::new(bytes.as_slice()))?;
-        let mut blocks: Vec<_> = (0..count).map(|_| None).collect();
-        for i in needed {
-            blocks[i] = Some(Block::read(&mut decoder, i as u32)?);
-        }
-        for _ in 0..levels {
-            decoder.next_image()?;
-        }
-        let overview = Block::read(&mut decoder, 0)?;
-        Ok(Self {
-            width,
-            height,
-            stride,
-            blocks,
-            overview,
-        })
+        needed
+    }
+
+    pub(super) fn covers(&self, cell: Cell, focus: [f64; 2]) -> bool {
+        Self::needed_blocks(cell, focus, self.width, self.height, self.stride)
+            .into_iter()
+            .all(|i| self.blocks[i].is_some())
+    }
+
+    fn load(source: &Source, cell: Cell, spacing: u32, focus: [f64; 2]) -> Result<Self> {
+        let name = cell.name(spacing);
+        let header = source.range(&name, spacing, 0, HEADER)?;
+        let plan = Plan::read(&header, cell, spacing, &[focus])?;
+        plan.decode(source, &name, spacing, header)
     }
 
     /// Fractions from the northwestern grid point. The AWS COGs omit
@@ -294,6 +431,43 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "pinned Wenchang DEM fixture"]
+    fn offline_plans_deduplicate_blocks_and_reject_missing_data() {
+        crate::earth::dem::prepare_wenchang();
+        let cell = Cell::at([110.95113, 19.60392]);
+        let point = cell.uv([110.95113, 19.60392]);
+        // Exact compressed byte counts from the pinned 2021 GLO-30 fixture.
+        let expected = HEADER as u64 + 522_903 + 745_124;
+        for download in [false, true] {
+            let actual = Source::fixture()
+                .prepare(cell, &[point, point], download)
+                .unwrap();
+            assert_eq!(actual, (expected, expected));
+        }
+        // Only the eastern native block is present in the fixture.
+        let missing = [0.1, 0.4];
+        let (total, cached) = Source::fixture().prepare(cell, &[missing], false).unwrap();
+        assert!(total > cached);
+        assert!(Source::fixture().prepare(cell, &[missing], true).is_err());
+    }
+
+    #[test]
+    fn cache_requires_all_native_blocks_at_the_new_focus() {
+        let cell = Cell {
+            west: 110,
+            south: 19,
+        };
+        let mut tile = Tile::constant(100.);
+        tile.width = 4;
+        tile.blocks.push(None);
+        assert!(tile.covers(cell, [0.2, 0.5]));
+        assert!(!tile.covers(cell, [0.49, 0.5]));
+        assert!(!tile.covers(cell, [0.7, 0.5]));
+        // A distant cell only contributes its overview.
+        assert!(tile.covers(cell, [1.5, 0.5]));
+    }
 
     #[test]
     fn interpolation_and_void_fallback() {
