@@ -16,6 +16,7 @@ from scipy.ndimage import (
 from scipy.spatial import Delaunay, cKDTree
 
 from build_earth import DATA, OUT
+from terrain_simplify import improve_quads, simplify
 
 R = 6_371_000
 LON, LAT = np.radians([110.95113, 19.60392])
@@ -169,6 +170,7 @@ def split_coast(xy, h, field, faces):
     points = list(xy)
     edges = {}
     triangles = []
+    quads = []
     for face in faces.tolist():
         dry = [field[i] > 0 for i in face]
         if all(dry) or not any(dry):
@@ -189,12 +191,16 @@ def split_coast(xy, h, field, faces):
         for poly in (land, sea):
             triangles.append(poly[:3])
             if len(poly) == 4:
+                quads.append(len(triangles) - 1)
                 triangles.append([poly[0], poly[2], poly[3]])
+    points = np.array(points)
+    triangles = np.array(triangles)
+    improve_quads(points, triangles, np.asarray(quads, dtype=int))
     return (
-        np.array(points),
+        points,
         np.pad(h, (0, len(edges))),
         np.pad(field, (0, len(edges))),
-        np.array(triangles),
+        triangles,
     )
 
 
@@ -251,7 +257,7 @@ def bake():
     coast = Coast()
     xy = coast.refine(grid(rng), rng)
     h, field = sample_terrain(xy, coast)
-    xy, h, field, faces = split_coast(xy, h, field, Delaunay(xy).simplices)
+    xy, h, field, faces = split_coast(*simplify(xy, h, field, R))
     east, north = xy.T
     up = np.sqrt((R + np.maximum(0, h)) ** 2 - east**2 - north**2) - R
     xyz = np.column_stack([east, up, -north]).astype("<f4")

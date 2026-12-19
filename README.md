@@ -187,12 +187,13 @@ beach grade capped at 2.4 m fills low shoreline samples. The sea stays at
 zero and uses ETOPO depth for color. The local data blend into ETOPO
 between 9 and 15 km from the start. Sand, foam and lighting are illustrative.
 
-One connected Delaunay surface uses jittered rings (seed 101) with nominal
-spacing that grows continuously from 24 m to 64 km. Extra 12 m samples
-taper off within 40 m of the shore and 4.2 km of the start. Both sides of
-the shore reuse each edge intersection. The triangle count stays fixed
-throughout playback. As faces shrink on screen, their normal and tint
-variations fade. For distant shading the baker averages elevations by
+The source samples follow jittered rings (seed 101) with nominal spacing
+that grows continuously from 24 m to 64 km. Extra 12 m samples taper off
+within 40 m of the shore and 4.2 km of the start. The baker simplifies
+the mesh once and then cuts the coast. Both sides of the shore reuse each
+edge intersection. The triangle count stays fixed throughout playback.
+As faces shrink on screen, their normal and tint variations fade.
+For distant shading the baker averages elevations by
 projected area in larger triangular regions (1.8 km spacing, seed 102),
 separating land and water. These colors provide the underlying surface
 outside the multiscale shading field.
@@ -212,13 +213,42 @@ has about 2.33 times the face density of the 500–1500 m annulus, down
 from 16.6. Tests limit this ratio to three, check the shoreline bend and
 peak relief, and verify winding and shared edges across the visible disk.
 
+### Feature-driven simplification
+
+The [simplifier](tools/terrain_simplify.py) starts with a Delaunay
+triangulation in launch-frame east/north meters. It keeps the outer hull,
+strict local summits at or above 4 m, and all faces crossing the shore or
+with a vertex within 1.5 km of launch. It also preserves both faces of a
+ridge or valley when the grades perpendicular to their shared edge have
+the same sign going into each face and both exceed 0.3% and 4 m per edge
+length in magnitude. This ignores tilt along the ridge.
+
+After retriangulation the baker tests every omitted sample against its
+new face. At horizontal distance `r` in meters, the local up error including
+Earth curvature is limited to `clamp(0.0004 r, 1, 40)` meters. Depth for
+water color saturates at 1,180 m and allows 5 m or 25% error, whichever
+is larger. The barycentric weighted RMS distance to the corners is capped
+at `min(50 + 0.06 r, 52000)` meters to limit spacing over flat areas.
+Each pass restores the worst violations per face and tries to repair
+angles below 20° with the source sample nearest the circumcenter. Outside
+the launch area, shoreline quads use the diagonal with the better minimum
+angle. Exact shoreline cuts can still produce thin faces.
+
+The baked mesh went from 92,305 to 67,113 triangles. All 3,933 shore
+segments and 14,378 faces touching the launch disk matched the original
+at vertex precision. At omitted sample locations the largest absolute
+up error was 4.53 m within 15 km and 39.50 m overall, over water 424 km
+away. These figures measure changes to the sampled surface before visual
+height exaggeration. They do not bound errors between samples or measure
+accuracy against surveyed terrain.
+
 ### Multiscale shading during ascent
 
 The [shading baker](tools/build_facets.py) builds a separate tree of triangles
 in launch-frame east/south meters. It recursively bisects the longest edge
 near its midpoint (seed 103). Seven samples of the same terrain inputs per
 node give separate land and water averages and a least-squares land slope.
-The 92,305 triangles in `wenchang.bin` still determine the surface, shore
+The 67,113 triangles in `wenchang.bin` determine the surface, shore
 and silhouette. The shading tree never displaces a vertex.
 
 Each node in `wenchang-facets.bin` contains eight little-endian f32 values.
@@ -241,14 +271,23 @@ the coastal plain and sea resolve into larger facets. At [10 s](tests/reference/
 the inlet remains legible. At [11 s](tests/reference/wenchang/turn-11.png)
 the inland ridges bring back stronger contrast. The 4–6 s coastal transition
 and the 13–15 s handoff to orbital lighting remain visible as gradual changes
-in color and detail. The 8 m and 400 km presets match the previous captures
-pixel for pixel on the reference system.
+in color and detail. All seven views passed against the pre-simplification
+references. Over 1,080 paired raw frames the mean absolute RGB channel
+difference was 0.083 on a 0–255 scale and 0.006 from 9 to 11 s. The
+largest frame mean was 0.345 at 4.13 s, mainly in distant land and sea
+colors. No change to the camera or shading tree was needed.
 
 ## Verification
 
 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
 `cargo test`. Tests check coordinate axes, both sides of the date line,
 outward winding and paired edges on each closed globe.
+
+Run the synthetic terrain tests without downloading any rasters.
+
+```sh
+uv run --python 3.12 --with-requirements tools/requirements.txt python -m unittest discover -s tools
+```
 
 Visual checks used a 1280 × 800 window, a 42° vertical field of view, north up
 and the camera pointing at Earth's center. Coordinates below are longitude
