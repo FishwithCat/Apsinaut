@@ -59,16 +59,19 @@ fn sky_from_all_observers() {
     capture("milky-way", &["--utc", "2026-03-23T19:00:00Z"]);
     let band = read("milky-way", "system/home.png");
     // Altair (J2000 19h50m47s, +8°52′06″) projects to (52,468).
-    // Allow several pixels for the 4K map footprint and bilinear filtering.
-    // A sunlit Earth keeps Altair below luma 70. Retain a visible peak
-    // near 50 with margin for atlas filtering, and reject a clipped sky.
-    assert!(bright(&band, 48, 464, 9, 9, 35) >= 5);
+    // Retain a visible peak near 46 with room for subpixel placement.
+    // About five pixels exceed half brightness, versus 50+ in the atlas.
+    assert!(bright(&band, 50, 466, 5, 5, 35) >= 1);
+    assert!((3..=12).contains(&bright(&band, 46, 462, 13, 13, 23)));
     assert_eq!(bright(&band, 48, 464, 9, 9, 70), 0);
     assert_eq!(bright(&home, 48, 464, 9, 9, 35), 0);
     assert!(bright(&band, 0, 0, 300, 800, 18) < 2_000);
 
     capture("dark", &["--utc", "2026-06-18T01:00:00Z"]);
     let dark_sky = read("dark", "system/home.png");
+    // Near the upper left, even a saturated peak must stay compact at
+    // maximum exposure. Allow subpixel shifts around 12 half-bright pixels.
+    assert!((6..=18).contains(&bright(&dark_sky, 20, 44, 15, 15, 90)));
     // With the Sun behind Earth the diffuse band returns. Both strips
     // clear the limb. Allow 20% variation in its ~207k illuminated pixels.
     assert!(bright(&dark_sky, 0, 0, 300, 800, 18) > 160_000);

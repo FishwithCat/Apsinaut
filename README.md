@@ -387,9 +387,12 @@ Earth now fills much of the view. Altair is still visible near the left
 edge, slightly below center, but the diffuse band is faint.
 
 The background uses [NASA SVS Deep Star Maps 2020](assets/sky/NOTICE.md).
-Each viewing ray rotates into J2000 coordinates before sampling the bright
-stars and the Milky Way. The maps stay fixed as the observer moves through
-space. They omit stellar parallax and proper motion.
+The [star shader](assets/shaders/stars.wesl) draws 83,470 peaks from the
+bright-star layer as points with a Gaussian core. Faint cores span about
+one pixel and bright ones about two pixels at half intensity. Even the
+brightest halos end at a radius of three screen pixels, including near
+the edges of wide views. The diffuse Milky Way uses a separate texture.
+Both layers stay fixed in J2000 and omit stellar parallax and proper motion.
 
 ### Shared exposure
 
@@ -417,8 +420,9 @@ The star maps, terrain colors, ambient fill and corona are visual
 approximations. The meter estimates diffuse reflectance and caps the
 gain at 64×. Night emission and the star maps share that reference.
 These choices preserve relative changes without calibrating absolute
-luminance or stellar magnitudes. Narrow captures filter out magnified
-star map texels. Atmospheric extinction still attenuates the horizon.
+luminance or stellar magnitudes. Narrow captures fade out the magnified
+Milky Way texture while retaining point sources. Atmospheric extinction
+still attenuates the horizon.
 
 ### Scale, phases and occultations
 
@@ -462,7 +466,8 @@ The dates describe simulated views from orbit.
 | Earth, startup | The Moon has a right-hand crescent. Both distant bodies fit in the wide view. The solar disk spans about 267 pixels in the close-up. |
 | Earth, 2026-03-03 03:00 | The nearly full Moon shows maria on both sides of the disk. |
 | Earth, 2026-03-03 11:34 | The Moon lies in the umbra. The close-up shows a faint disk even at maximum gain. Atmospheric reddening is absent. |
-| Earth, 2026-03-23 19:00 and 2026-06-18 01:00 | With a bright Earth, Altair peaks near 50 on the 8-bit luma scale. With the Sun hidden in June, the Milky Way fills the left strip. |
+| Earth, 2026-03-23 19:00 and 2026-06-18 01:00 | With a bright Earth, Altair peaks near 46 on the 8-bit luma scale. Five pixels exceed luma 23. With the Sun hidden in June, the Milky Way fills the left strip and the bright star near (27, 51) covers 12 pixels above luma 90. |
+| Wenchang, 2026-03-20 16:47, 42° lens | The coast and water occlude the stars at 2 km on approach. At 1.8 m the stars appear above the horizon and fade toward the water. The same view at noon shows no stellar peaks. |
 | Earth, 2026-08-12 22:07 | The Moon obscures part of the Sun. See `target/system/sun.png` after capturing at this instant. |
 | Earth, 2026-03-23 01:00 | Earth blocks the view of the Sun. Only terrain and the atmospheric limb are visible. |
 | Moon, 2026-03-06 12:00 | Earth appears as a blue crescent. |

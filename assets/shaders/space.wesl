@@ -2,9 +2,8 @@ import package::shaders::lighting::{globe_sun, natural, night_reference, observe
 import package::shaders::atmosphere::{atmosphere, EARTH_RADIUS};
 import bevy_pbr::render::{forward_io::{Vertex, VertexOutput, decompress_vertex}, mesh_view_bindings::view};
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var stars: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var milky_way: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var sky_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var milky_way: texture_2d<f32>;
 
 // NASA SVS celestial maps. J2000 +X is 0h RA, +Y is 6h, +Z is north.
 // RA increases left from the center. At a pole every longitude is equivalent.
@@ -35,16 +34,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let ray = normalize(in.world_position.xyz);
     let sun = globe_sun(view.world_from_view);
     let uv = sky_uv(ray);
-    let points = textureSampleLevel(stars,sky_sampler,uv,0.0).rgb;
     let galaxy = textureSampleLevel(milky_way,sky_sampler,uv,0.0).rgb;
-    // The maps encode display colors, not calibrated flux. Normalize once
+    // The map encodes display colors, not calibrated flux. Normalize once
     // to the night reference. Only filter out unresolved atlas texels when
     // zooming beyond map resolution. Exposure is applied after compositing.
     let resolved = 1.0 - smoothstep(3.0,12.0,view.clip_from_view[1][1]);
-    let starlight = resolved * (points + galaxy);
+    let starlight = resolved * galaxy;
     var space = (vec3(0.0008,0.0015,0.0035) + starlight) * night_reference();
     if !natural() {
-        space = vec3(0.002,0.005,0.015) + resolved * 0.12 * (points + 0.12 * galaxy);
+        space = vec3(0.002,0.005,0.015) + resolved * 0.12 * 0.12 * galaxy;
     }
     if !has_atmosphere { return vec4(space,1.0); }
     let eye = view.world_position * EARTH_RADIUS;

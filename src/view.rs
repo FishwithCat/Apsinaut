@@ -1,3 +1,5 @@
+mod stars;
+
 use bevy::{
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -31,13 +33,16 @@ pub struct ViewPlugin;
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         let home = Orbit::home(app.world().resource::<Body>());
-        app.add_plugins(MaterialPlugin::<Space>::default())
-            .insert_resource(home)
-            .add_systems(Startup, (spawn_camera, spawn_space))
-            .add_systems(
-                Update,
-                navigate.run_if(not(resource_exists::<crate::meteor::MeteorView>)),
-            );
+        app.add_plugins((
+            MaterialPlugin::<Space>::default(),
+            MaterialPlugin::<stars::Stars>::default(),
+        ))
+        .insert_resource(home)
+        .add_systems(Startup, (spawn_camera, spawn_space, stars::spawn))
+        .add_systems(
+            Update,
+            navigate.run_if(not(resource_exists::<crate::meteor::MeteorView>)),
+        );
     }
 }
 
@@ -47,8 +52,6 @@ struct Space {
     lighting: Handle<bevy::render::storage::ShaderBuffer>,
     #[texture(3)]
     #[sampler(4)]
-    stars: Handle<Image>,
-    #[texture(5)]
     milky_way: Handle<Image>,
 }
 
@@ -202,7 +205,7 @@ fn spawn_space(
     mut materials: ResMut<Assets<Space>>,
 ) {
     // Bilinear filtering crosses the 12h RA seam, but never wraps pole to pole.
-    let stars = assets
+    let milky_way = assets
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -210,7 +213,7 @@ fn spawn_space(
                 ..ImageSamplerDescriptor::linear()
             });
         })
-        .load("sky/stars.png");
+        .load("sky/milkyway.png");
     // The sky shader places these directions at reverse-Z infinity.
     let sky = Sphere::new(1.0)
         .mesh()
@@ -223,8 +226,7 @@ fn spawn_space(
         Mesh3d(meshes.add(sky)),
         MeshMaterial3d(materials.add(Space {
             lighting: lighting.0.clone(),
-            stars,
-            milky_way: assets.load("sky/milkyway.png"),
+            milky_way,
         })),
     ));
 }
