@@ -304,10 +304,10 @@ mod tests {
         fixed.advance_by(fixed.timestep());
         app.insert_resource(fixed)
             .add_plugins(crate::simulation::DynamicsPlugin);
-        for rate in 0..5 {
+        for index in 0..crate::simulation::RATES.len() {
             let mut clock = SimulationClock::at(BODY.start_utc, false).unwrap();
             clock.start_entry(true, ThermalModel::Ablation);
-            clock.change_rate(rate);
+            clock.change_rate(index as isize);
             let tick_s = f64::from(clock.rate()) / 64.;
             app.insert_resource(clock);
             let ticks = (PEAK_S / tick_s).ceil() as usize;

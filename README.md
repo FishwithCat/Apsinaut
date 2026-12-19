@@ -191,8 +191,8 @@ The landing camera remains a scripted descent.
 [Physics tests](physics/src/tests.rs) check the gravity field, frame
 round trips, energy, angular momentum and barycenter drift over 30 days.
 They also compare daily Earth–Sun and Moon–Earth vectors to fresh
-ephemeris samples. A separate test runs all five clock rates over the
-same simulated hour and checks each body against a 5 s step reference
+ephemeris samples. A separate test runs all seven clock rates over the
+same 5,625 simulated seconds and checks each body against a 5 s step reference
 within 0.1 m and 1 µm/s. These tolerances measure numerical agreement
 between rates, independent of astronomical accuracy.
 
@@ -307,12 +307,13 @@ camera stays with the entry trajectory.
 | **E** | Orbit Earth at 18,500 km. |
 | **Esc** | Stop a descent at the current height. |
 | **P** | Pause or resume simulation time. The title shows 0× while paused. |
-| **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600× and 3600×. |
+| **−** / **=** | Decrease or increase the rate through 1×, 10×, 60×, 600×, 3600×, 36000× and 360000×. |
 | **[** / **]** | Jump back or forward one hour, including while paused. |
 | **L** | Toggle natural sunlight and studio lighting while keeping the clock running at its selected rate. |
 
 Use `--utc` to select an instant and `--paused` to hold the Sun there.
-At 60×, one simulated minute passes per second. The camera, terrain loading
+At 60×, one simulated minute passes per second. At 360000×, each second
+advances the simulation by 100 hours. The camera, terrain loading
 and waves retain their own timing, so you can look around a frozen sunset.
 
 ```sh

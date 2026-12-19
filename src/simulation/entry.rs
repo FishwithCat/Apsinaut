@@ -246,7 +246,7 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulation::{DynamicsPlugin, SimulationClock};
+    use crate::simulation::{DynamicsPlugin, RATES, SimulationClock};
     use apsinaut_physics::meteor_entry::{STEP_S, trajectory};
     use bevy::prelude::{App, Fixed, FixedUpdate, Time};
 
@@ -343,19 +343,19 @@ mod tests {
         let mut fixed = Time::<Fixed>::from_hz(64.);
         fixed.advance_by(fixed.timestep());
         app.insert_resource(fixed).add_plugins(DynamicsPlugin);
-        for (rate, ticks) in [(0, 600), (1, 60), (2, 10), (3, 1), (4, 1)] {
+        // The target at 9.375 s is exactly 600 ticks at 1×.
+        for (index, rate) in RATES.into_iter().enumerate() {
             let mut clock = SimulationClock::at(crate::earth::BODY.start_utc, false).unwrap();
             clock.start_entry(true, model);
-            clock.change_rate(rate);
+            clock.change_rate(index as isize);
             app.insert_resource(clock);
-            for _ in 0..ticks {
+            for _ in 0..600_u32.div_ceil(rate) {
                 app.world_mut().run_schedule(FixedUpdate);
             }
             let mut clock = app.world_mut().resource_mut::<SimulationClock>();
-            if rate == 4 {
-                // At 3600× the target falls one sixth of the way through
-                // the first tick. Seek from that displayed instant.
-                clock.retime(1. / 6., 0., false);
+            if rate > 600 {
+                // The first tick overshoots the target. Seek from its displayed fraction.
+                clock.retime(600. / f64::from(rate), 0., false);
             }
             let check = |clock: &SimulationClock, seconds: f64| {
                 let live = clock.entry().unwrap();
@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn fastest_tick_stops_at_the_same_endpoint_and_interpolates_in_history() {
+    fn overshooting_tick_stops_at_the_same_endpoint_and_interpolates_in_history() {
         let mut replay = Timeline::new(false, ThermalModel::Ablation);
         let mut live = Timeline::new(true, ThermalModel::Ablation);
         for timeline in [&mut replay, &mut live] {

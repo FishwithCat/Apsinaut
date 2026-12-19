@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use chrono::DateTime;
 
 pub const J2000_UNIX: i64 = 946_728_000;
-const RATES: [u32; 5] = [1, 10, 60, 600, 3600];
+pub const RATES: [u32; 7] = [1, 10, 60, 600, 3600, 36_000, 360_000];
 
 pub struct DynamicsPlugin;
 
@@ -162,15 +162,33 @@ mod tests {
     }
 
     #[test]
+    fn rate_controls_stop_at_360000_and_step_back_down() {
+        let mut clock = SimulationClock::at("2000-01-01T12:00:00Z", false).unwrap();
+        for expected in [10, 60, 600, 3600, 36_000, 360_000, 360_000] {
+            clock.change_rate(1);
+            assert_eq!(clock.rate(), expected);
+        }
+        for _ in 0..64 {
+            clock.advance(1. / 64.);
+        }
+        // Each tick spans exactly 5625 whole seconds at the maximum rate.
+        assert_eq!(clock.current.seconds(), 360_000.);
+        clock.change_rate(-1);
+        assert_eq!(clock.rate(), 36_000);
+    }
+
+    #[test]
     fn rates_reach_the_same_trajectory_and_interpolate() {
+        // One 360000× tick is an integral number of ticks at every rate.
+        const INTERVAL_S: u32 = 5625;
         let mut clock = SimulationClock::at("2026-03-20T00:00:00Z", false).unwrap();
         let start = clock.current;
         let mut reference = start;
-        reference.advance(3600.);
+        reference.advance(f64::from(INTERVAL_S));
         for (index, rate) in RATES.into_iter().enumerate() {
             clock.current = start;
             clock.rate = index;
-            for _ in 0..3600 * 64 / rate {
+            for _ in 0..INTERVAL_S * 64 / rate {
                 clock.advance(1. / 64.);
             }
             // Whole seconds and these tick fractions are exact in binary.
@@ -181,7 +199,7 @@ mod tests {
                 let end = clock.current.state(body);
                 let expected = reference.state(body);
                 // Allow accumulation of ~30 µm position roundoff at 1 au
-                // over 230400 ticks, and substep truncation in velocity.
+                // over 360000 ticks, and substep truncation in velocity.
                 assert!(end.position_m.distance(expected.position_m) < 0.1);
                 assert!(end.velocity_m_s.distance(expected.velocity_m_s) < 1e-6);
                 let first = clock.previous.state(body);
