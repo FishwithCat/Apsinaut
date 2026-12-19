@@ -10,7 +10,7 @@ use bevy::{
 
 pub struct Shock {
     /// Upstream unit vector in Earth-fixed axes. Undefined flow uses +X
-    /// only as a finite mesh basis, with both gas layers dark.
+    /// only as a finite mesh basis, with the shock dark.
     pub nose: DVec3,
     pub visibility: f64,
     pub gap_r: f64,

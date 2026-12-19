@@ -5,12 +5,11 @@ import bevy_pbr::render::{
 
 // Camera-relative center and radius in Earth radii.
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> head: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> axis: vec4<f32>; // upstream, mesh (rock 0, wake 1, cap 2)
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> axis: vec4<f32>; // upstream, mesh (rock 0, marker 1, cap 2, wake 3)
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> surface: vec4<f32>; // RGB exitance, show rock
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> gas: vec4<f32>; // head RGB, marker
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> plume: vec4<f32>; // wake RGB, seconds
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> sun: vec4<f32>; // direct light, studio fill
-@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> shape: vec4<f32>; // gap, thickness, wake span in rock radii
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> sun: vec4<f32>; // direct light, studio fill
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> shape: vec4<f32>; // gap and thickness in radii, gas gain
 
 @vertex
 fn vertex(input: Vertex) -> VertexOutput {
@@ -18,6 +17,12 @@ fn vertex(input: Vertex) -> VertexOutput {
     var out: VertexOutput;
     var p = head.xyz + head.w * v.position;
     out.uv = v.uv;
+    @if(VERTEX_COLORS) {
+        let center = (view.view_from_world * vec4(v.position,0.0)).xyz;
+        out.position = view.clip_from_view * vec4(center + vec3(v.uv * v.color.a,0.0),1.0);
+        out.color = v.color;
+        return out;
+    }
     let nose = axis.xyz;
     if axis.w == 2.0 {
         // Clip all sheets before rasterization when the cap is inactive.
@@ -32,16 +37,21 @@ fn vertex(input: Vertex) -> VertexOutput {
         let z = v.position.z + shape.x + shape.y * v.uv.x;
         p = head.xyz + head.w * (right*v.position.x + up*v.position.y + nose*z);
     } else if axis.w == 1.0 {
+        if gas.w == 0.0 {
+            out.position = vec4(0.0, 0.0, -1.0, 1.0);
+            return out;
+        }
         let back = -nose;
         let lateral = cross(back, normalize(head.xyz));
         var across = vec3(1.0,0.0,0.0);
         if length(lateral) > 1e-6 { across = normalize(lateral); }
-        let uv = vec2(mix(-9.0,shape.z+9.0,0.5+0.5*v.position.x),9.0*v.position.y);
+        let uv = 2.0 * v.position.xy;
         p = head.xyz + head.w * (back*uv.x + across*uv.y);
         out.uv = uv;
     }
     out.position = view.clip_from_view * vec4((view.view_from_world * vec4(p,0.0)).xyz,1.0);
     out.world_position = vec4(p,1.0);
+    @if(VERTEX_NORMALS)
     out.world_normal = v.normal;
     return out;
 }
@@ -60,20 +70,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4(gas.rgb * in.uv.y, 0.0);
     }
 
-    let r = length(in.uv);
-    // Switch to a hollow reference marker when the geometric sphere
-    // would clip the water. Terrain depth still occludes the lower arc.
-    if gas.w > 0.0 {
-        let arc = 1.0-smoothstep(0.045,0.15,abs(r-1.55));
-        let center = 1.0-smoothstep(0.14,0.23,r);
-        return vec4(vec3(0.3,5.0,8.0)*(arc+center),0.0);
+    @if(VERTEX_COLORS) {
+        let falloff = max(0.0, 1.0 - dot(in.uv, in.uv));
+        return vec4(in.color.rgb * shape.z * falloff * falloff * falloff, 0.0);
     }
-    let x = in.uv.x;
-    let age = saturate(x/max(0.01,shape.z));
-    let wave = sin(2.3*x-plume.w*16.0) + sin(0.7*x-plume.w*10.0);
-    let y = abs(in.uv.y + wave*0.16*age);
-    let width = 1.05 + age*(1.8+0.26*wave);
-    let ribbon = exp(-2.7*y*y/(width*width)) * smoothstep(0.0,1.0,x) * (1.0-age)*(1.0-age);
-    let core = exp(-16.0*y*y/(width*width));
-    return vec4(plume.rgb * ribbon * (0.4 + 0.6 * core), 0.0);
+
+    // Terrain depth still occludes the lower arc of the crossing marker.
+    let r = length(in.uv);
+    let arc = 1.0-smoothstep(0.045,0.15,abs(r-1.55));
+    let center = 1.0-smoothstep(0.14,0.23,r);
+    return vec4(vec3(0.3,5.0,8.0)*(arc+center),0.0);
 }

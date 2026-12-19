@@ -1,8 +1,8 @@
 # Meteor light, wake and cooling
 
-**Status** — Phases 4–6 are implemented. The [Phase 3 flight](PLAN.md)
+**Status** — Phases 4–7 are implemented. The [Phase 3 flight](PLAN.md)
 now drives separate graybody, gas and wake signals at fixed exposure.
-Phases 7 and 8 remain proposed. This is a physically motivated visualization
+Phase 8 remains proposed. This is a physically motivated visualization
 without observational calibration.
 
 The tracking camera should show a cold, faceted body entering the atmosphere,
@@ -22,7 +22,7 @@ Use the [synthetic Earth case](PLAN.md#reproducible-starting-case) at
 2026-03-23 03:00 UTC, 0° E, 0° N, 120 km, 20 km/s eastward at 45° below
 horizontal. Keep the 1 m sphere, exponential atmosphere, ablation and
 1/128 s RK4 step. The first command reproduces the flight. The second now captures the
-Phase 6 rendering of that flight.
+Phase 7 rendering of that flight.
 
 ```sh
 cargo run -p apsinaut-physics --example meteor_entry > entry.csv
@@ -182,8 +182,9 @@ Emission persists in shadow. The band responses and display scale are
 illustrative and do not model a calibrated RGB sensor.
 
 **The 1% efficiency covers gas alone**, including ablated vapor. The head
-receives 75% of the optical proxy and the wake receives 25%. Each uses
-50 MW per unit of linear amplitude before spatial weighting. The linear
+receives 75% of the optical proxy and the wake receives 25%. Through
+Phase 6 each used 50 MW per unit of linear amplitude before spatial
+weighting. Phase 7 distributes wake energy over time and area. The linear
 RGB palette interpolates from atmospheric blue (0.48, 0.74, 1.0) to
 amber vapor (1.0, 0.46, 0.14) using ejecta power divided by summed kinetic
 loss. These colors and the split are synthetic. Neither the surface nor
@@ -197,7 +198,7 @@ curve. There is no total-light budget from which to deduct the surface.
 ### Fixed-exposure captures
 
 Run `cargo run -- --offline --capture-meteor`. The [capture sequence](../src/capture/meteor.rs)
-now writes 51 PNG and pose CSV pairs plus `light.csv` and four linear GPU
+now writes 53 PNG and pose CSV pairs plus `light.csv` and four linear GPU
 readbacks to `target/meteor` for this flight. Ordinary cameras retain
 their previous settings. Meteor cameras accumulate opaque and additive
 light in linear RGBA16F. Bevy applies a fixed 0 EV adjustment (gain 1),
@@ -220,7 +221,8 @@ Bevy's natural bloom preset interactively.
   nominal range and `-wide` multiplies the side offset by ten. These views
   also have natural variants. Phase 6 uses the instantaneous air-relative
   velocity for the axial pose and adds three isolated gas views described
-  below. All use 1280 × 800 and a 42° vertical FOV.
+  below. Phase 7 adds two wake-only poses at ten and fifty times the
+  side offset. All use 1280 × 800 and a 42° vertical FOV.
 - The `-linear.csv` probes repeat the isolated gas poses on a floating-point
   target with tone mapping bypassed. They measure the maximum RGB channel
   and the sum of RGB across the image after depth testing and MSAA resolve.
@@ -283,10 +285,10 @@ J2000 velocity vector used by drag, in m/s relative to co-rotating air.
 [Playback](../src/simulation/entry.rs) rotates each vector at its own
 sample epoch before interpolating its components and density. The
 Earth-fixed axes are +X east at Greenwich, +Y north and +Z through the
-equator at Greenwich. The nose follows the normalized vector. The ribbon
-points the other way and keeps only the length of the previous 80 ms
-chord, capped at 16 m. At zero speed both layers go dark and the mesh
-uses +X as a fallback axis.
+equator at Greenwich. The nose follows the normalized vector. The Phase 6 ribbon
+pointed the other way and kept only the length of the previous 80 ms
+chord, capped at 16 m. At zero speed the head goes dark and the mesh
+uses +X as a fallback axis. Phase 7 lets previous deposits keep fading.
 
 The [shock mesh](../src/meteor/shock.rs) uses 16 nested, double-sided
 sheets. Each has 16 sides and ten rings spaced 0.3 rock radii apart.
@@ -363,16 +365,16 @@ horizon at 1.8 m. No meteor geometry appeared in those views.
 
 ## Phase 7 — Give the wake a lifetime
 
-- [ ] Replace the 16 m chord with a bounded history of emission in
+- [x] Replace the 16 m chord with a bounded history of emission in
   Earth-fixed meters. Assign each parcel a birth time, position, velocity
   relative to the surrounding air and a share of the wake energy in joules.
   Deposit energy over simulated time, including partial steps. Document
   expansion, deceleration and decay parameters.
-- [ ] At the proxy peak the body travels about 134 m per integration step.
+- [x] At the proxy peak the body travels about 134 m per integration step.
   Interpolate emission along each accepted segment to avoid gaps in the
   14 m tracking view. Subdivide for display only. Normalize weights so
   more subdivisions cannot brighten the wake.
-- [ ] Rebuild the visible history from accepted samples after a seek.
+- [x] Rebuild the visible history from accepted samples after a seek.
   Use deterministic sample indices for any irregularity. Add sparse cooling
   grains only when mass is being lost, with independent drag and cooling.
   Treat them as visual tracers of existing loss. Keep the separate
@@ -384,6 +386,92 @@ history window. Compare emitted energy at 30, 60 and 120 render frames/s
 within 1% to expose frame-count dependence. Pause, rewind and replay to
 the same instant. Require matching birth times and positions and no stale
 trail across the jump. Check a wider view for abrupt cutoffs.
+
+### Phase 7 wake model
+
+The [wake](../src/meteor/wake.rs) rebuilds the last **16 ms** from
+[accepted segments](../src/simulation/entry.rs) at the playhead. Each
+segment uses its actual duration and Earth-fixed endpoints. Divide it
+into equal cells no longer than 0.14 m or 40 µs, whichever is stricter.
+Keep the grid anchored to the start of the accepted step, clipping only
+the unfinished cell to the playhead. Its midpoint defines birth time,
+position, flow and color. Release at the trailing pole of the interpolated
+sphere. The deposit in joules is 25% of midpoint optical power times the
+cell duration, exactly integrating the piecewise linear proxy.
+
+In co-rotating air, each parcel moves by
+`v₀ d (1 − exp(−a/d))` meters from birth, where age `a` and drag
+time `d` are in seconds. Speed fractions below refer to the airspeed at
+birth. The forward component follows the flow axis defined in Phase 6.
+The accepted segment index and cell index determine the transverse
+azimuth. All parameters are synthetic.
+
+| Source | Forward | Transverse | Drag time | Cooling time | Initial display radius | Expansion |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gas | 18% | 1.4% | 1.2 ms | 2.5 ms | 1.45 rock radii | 190 m/s |
+| Grain | 94% | 10% | 3 ms | 0.9 ms | 0.045 m | 0 m/s |
+
+During positive mass loss, one cell in 16 assigns a grain 2% of that
+cell's ejecta share and deducts it from the gas. Grains use linear RGB
+(1, 0.36, 0.09). Gas retains the Phase 5 mixture at birth. No tracer
+changes the mass, dynamics, thermal solver or fragmentation experiment.
+
+For energy `E`, lifetime `L` and cooling time `c`, set `b = exp(−L/c)`.
+The emitted power is zero outside `0 ≤ a < L`. Inside the window it is
+
+```text
+P(a) = E × (exp(−a/c) − b) / (c × (1 − b) − L × b)
+```
+
+This fades continuously to zero and integrates to `E`. The renderer
+subtracts the corrected eye in f64, then draws a depth-tested additive
+disk with radius `R` in meters. For fractional radius `u ≤ 1`, its
+profile is `4 (1 − u²)³ / (π R²)`. The integrated weight is one at
+any radius. A synthetic 8 MW/m² per linear display unit sets the wake
+scale. The head retains its original scale. The temporal and spatial
+normalizations apply before occlusion, sampling and tone mapping.
+
+The pose files and `light.csv` retain `wake_w` as the instantaneous input.
+They append `wake_parcels` (total), `wake_grains` (subset) and
+`wake_emitted_w` (summed age-dependent power before display gates).
+Only the current mesh is cached. The endpoint still freezes the clock
+and replaces the meteor layers with the crossing marker.
+
+### Phase 7 measurements
+
+Run `cargo test --bin apsinaut meteor::wake -- --nocapture` to repeat
+the energy and replay checks. At the baseline 1/128 s step, the wake
+received **838.658385 MJ**. The test integrates emitted power at render
+times by trapezoids, including the remaining fade through 16 ms after
+the last deposit. The maximum pairwise difference was **0.246%**.
+
+| Frames/s | Emitted energy (MJ) | Difference from deposit |
+| ---: | ---: | ---: |
+| 30 | 840.433281 | +0.21164% |
+| 60 | 838.374299 | −0.03387% |
+| 120 | 838.679860 | +0.00256% |
+
+Individual gas and grain pulses faded to zero. Halving the cell spacing
+preserved integrated deposits within 1e−12 relative error on peak and
+terminal segments, including fractional playheads. All five live rates
+reproduced the recorded peak parcels exactly. Pausing, crossing a
+checkpoint backward, resetting and replaying reproduced birth times,
+positions, velocities and energies at 6.65502 s. The largest window at
+accepted sample times held 2,282 parcels. At 6.65625 s, 2,093 parcels
+including 123 grains emitted 539.876 MW.
+
+At the fixed side pose the wake cleared the upstream probe and lit every
+column across the close view's core. The 10× `optical-wide-wake` view
+showed no break at 16 m. The 50× `optical-trail-wake` view contained
+the whole fade. Peak red codes at columns 600, 500, 400 and 300 fell
+from 151 to 44, 5 and 0. The crossing marker retained its occluded lower
+arc. The separate landing camera at 1.035° E, 0° N showed open ocean at
+400 km and 10 km and a clear horizon at 1.8 m with no meteor geometry.
+
+Formatting, strict physics and workspace Clippy, physics and workspace
+tests and the meteor GPU test passed. Both headless CSV exports matched
+all 4,865 pre-change samples byte for byte. The original capture light
+curve columns also matched at every sample.
 
 ## Phase 8 — Model surface and core cooling
 

@@ -4,7 +4,7 @@ use crate::{
     body::SurfaceState,
     celestial::SkyState,
     earth::BODY,
-    meteor::{Angle, Emission, Layer, MeteorView, Shock},
+    meteor::{Angle, Emission, Layer, MeteorView, Shock, WakeLight},
     simulation::{
         SimulationClock,
         entry::{DisplayPoint, Timeline},
@@ -33,18 +33,22 @@ pub(super) struct Shot {
     pub linear: bool,
 }
 
-const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m";
+const FLOW_COLUMNS: &str = "air_relative_vx_m_s,air_relative_vy_m_s,air_relative_vz_m_s,density_kg_m3,shock_visibility,shock_gap_m,shock_thickness_m,wake_parcels,wake_grains,wake_emitted_w";
 
-fn write_flow(file: &mut impl Write, point: DisplayPoint) {
+fn write_flow(file: &mut impl Write, entry: &Timeline, point: DisplayPoint) {
+    let wake = WakeLight::sample(entry, point.elapsed_s);
     let [x, y, z] = point.air_relative_velocity_m_s.to_array();
     let shock = Shock::new(point);
     writeln!(
         file,
-        "{x},{y},{z},{},{},{},{}",
+        "{x},{y},{z},{},{},{},{},{},{},{}",
         point.density_kg_m3,
         shock.visibility,
         shock.gap_r * point.radius_m,
-        shock.thickness_r * point.radius_m
+        shock.thickness_r * point.radius_m,
+        wake.parcels,
+        wake.grains,
+        wake.power_w
     )
     .unwrap();
 }
@@ -69,7 +73,7 @@ fn write_curve(entry: &Timeline, directory: &Path) {
             light.wake_w
         )
         .unwrap();
-        write_flow(&mut curve, p);
+        write_flow(&mut curve, entry, p);
     }
     curve.flush().unwrap();
 }
@@ -127,6 +131,11 @@ pub(super) fn shots(entry: &Timeline, directory: &Path) -> Vec<Shot> {
             });
         }
         if label == "optical" {
+            for (suffix, angle) in [("wide", Angle::Wide), ("trail", Angle::Trail)] {
+                let mut isolated = side(format!("optical-{suffix}-wake"), Layer::Wake);
+                isolated.view.angle = angle;
+                frames.push(isolated);
+            }
             let mut doubled = side("optical-gas-2x".into(), Layer::Gas);
             doubled.linear = true;
             doubled.view.gas_scale = 2.;
@@ -251,7 +260,7 @@ impl Shot {
             self.view.layer, self.view.angle, self.studio, self.view.bloom
         )
         .unwrap();
-        write_flow(&mut file, point);
+        write_flow(&mut file, entry, point);
     }
 
     // Read the actual linear attachment, including MSAA resolve and depth.

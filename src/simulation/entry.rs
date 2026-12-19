@@ -18,6 +18,7 @@ pub struct DisplayPoint {
     pub pressure_pa: f64,
     pub temperature_k: f64,
     pub mass_kg: f64,
+    pub mass_loss_rate_kg_s: f64,
     pub radius_m: f64,
     pub flux_w_m2: f64,
     pub light: LightSample,
@@ -94,6 +95,26 @@ impl Timeline {
     /// Accepted sample times, including the fractional terminal step.
     pub fn sample_times(&self) -> impl DoubleEndedIterator<Item = f64> + '_ {
         self.records.iter().map(|r| r.frame.sample.elapsed_s)
+    }
+
+    /// Accepted segments intersecting [start_s, end_s], indexed from entry.
+    /// Keep both original endpoints so display subdivisions stay anchored
+    /// to the integration grid as the playhead moves within a step.
+    pub fn segments(
+        &self,
+        start_s: f64,
+        end_s: f64,
+    ) -> impl Iterator<Item = (usize, DisplayPoint, DisplayPoint)> + '_ {
+        let first = self
+            .records
+            .partition_point(|r| r.frame.sample.elapsed_s <= start_s)
+            .saturating_sub(1);
+        let accepted = |r: &Record| Self::interpolate(r, r, 0., r.frame.sample.elapsed_s);
+        self.records[first..]
+            .windows(2)
+            .take_while(move |pair| pair[0].frame.sample.elapsed_s < end_s)
+            .enumerate()
+            .map(move |(i, pair)| (first + i, accepted(&pair[0]), accepted(&pair[1])))
     }
 
     pub fn capture_times(&self) -> [f64; 3] {
@@ -179,6 +200,10 @@ impl Timeline {
     pub fn point(&self, seconds: f64) -> DisplayPoint {
         let seconds = seconds.clamp(0., self.last_s());
         let (a, b, f) = self.bracket(seconds);
+        Self::interpolate(a, b, f, seconds)
+    }
+
+    fn interpolate(a: &Record, b: &Record, f: f64, seconds: f64) -> DisplayPoint {
         let (s, t) = (a.frame.sample, b.frame.sample);
         let mix = |x: f64, y: f64| x + f * (y - x);
         let (left, right) = (a.light, b.light);
@@ -194,6 +219,7 @@ impl Timeline {
             pressure_pa: mix(s.dynamic_pressure_pa, t.dynamic_pressure_pa),
             temperature_k: mix(s.temperature_k, t.temperature_k),
             mass_kg: mix(s.mass_kg, t.mass_kg),
+            mass_loss_rate_kg_s: mix(s.mass_loss_rate_kg_s, t.mass_loss_rate_kg_s),
             radius_m: mix(s.radius_m, t.radius_m),
             flux_w_m2: mix(s.heat_flux_w_m2, t.heat_flux_w_m2),
             light: LightSample {
@@ -240,6 +266,7 @@ mod tests {
             assert!(velocity.distance(s.air_relative_velocity_m_s) < 1e-9);
             assert_eq!(p.height_m, s.height_m);
             assert_eq!(p.mass_kg, s.mass_kg);
+            assert_eq!(p.mass_loss_rate_kg_s, s.mass_loss_rate_kg_s);
             assert_eq!(p.temperature_k, s.temperature_k);
             assert_eq!(p.event, s.event);
             assert_eq!(p.radius_m, s.radius_m);

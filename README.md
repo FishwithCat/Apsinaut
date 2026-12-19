@@ -262,6 +262,12 @@ with `optical-downstream-gas.png` to see how the rock blocks the far side
 of the luminous layer. Speed and density control its visibility through
 synthetic thresholds.
 
+The [wake](doc/METEOR_REALISM_PLAN.md#phase-7-wake-model) rebuilds the
+last 16 ms of gas and cooling grains from the flight history. Compare
+`optical-wake.png`, `optical-wide-wake.png` and `optical-trail-wake.png`
+to see the same instant at 1×, 10× and 50× range. In `light.csv`, `wake_w`
+is power deposited into the wake and `wake_emitted_w` tracks its release.
+
 `peak` still marks maximum dynamic pressure. `optical` marks maximum gas
 power. The cyan arc in `last` marks the reference-sphere crossing.
 It makes no claim about surface contact. The optional [breakup experiment](physics/examples/fragmentation.rs)

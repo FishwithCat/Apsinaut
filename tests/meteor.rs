@@ -31,9 +31,11 @@ fn fixed_exposure_layers_and_sphere_crossing() {
         assert!((number(9) - 42_f64.to_radians()).abs() < 1e-7);
         assert_eq!(&fields[25..28], &["0", "Reinhard", "false"]);
         if name.starts_with("optical") {
-            // Earth-fixed velocity, density and shock geometry must be
-            // bit-identical across all camera poses and isolated passes.
-            assert_eq!(&fields[29..36], &optical_fields[29..36]);
+            // Flow, shock and wake history must be bit-identical across
+            // all camera poses and isolated passes.
+            assert_eq!(&fields[29..39], &optical_fields[29..39]);
+            assert!(number(36) > number(37) && number(37) > 0.);
+            assert!(number(38) > 0.);
             assert_eq!(number(33), 1.);
             assert!(number(34) > 0. && number(35) > 0.);
         }
@@ -99,10 +101,24 @@ fn fixed_exposure_layers_and_sphere_crossing() {
     for (name, t) in [("entry-gas", 0.), ("20s-gas", 20.)] {
         assert!(read(name, t).as_raw().iter().all(|&v| v == 0));
     }
-    // Compare column maxima along the undulating ribbon. A 10-code
-    // margin is larger than rounding noise but allows sampling variation.
-    let column = |x| (0..800).map(|y| wake.get_pixel(x, y)[0]).max().unwrap();
-    assert!(column(700).saturating_sub(column(300)) > 10 && column(300) > 100);
+    // The 14 m tracking view samples only a fraction of one RK step.
+    // Every column across the bright core must receive light. At ten
+    // times the range this includes the old 16 m cutoff (near x=570).
+    let wide = read("optical-wide-wake", 6.65625);
+    let trail = read("optical-trail-wake", 6.65625);
+    let column = |im: &image::RgbImage, x| (0..800).map(|y| im.get_pixel(x, y)[0]).max().unwrap();
+    assert!((300..710).all(|x| column(&wake, x) > 180));
+    assert!((260..640).all(|x| column(&wide, x) > 80));
+    // At 50x range the entire tail fits. Require a dim tip, continuous
+    // falloff through the first step boundary and a dark background.
+    // Allow 12 codes per pixel for subpixel sampling and grain highlights.
+    assert_eq!(column(&trail, 300), 0);
+    assert!((1..12).contains(&column(&trail, 400)));
+    assert!(column(&trail, 500) > 25 && column(&trail, 600) > 120);
+    for x in 350..625 {
+        assert!(column(&trail, x).abs_diff(column(&trail, x + 1)) < 12);
+    }
+    assert!(read("entry-wake", 0.).as_raw().iter().all(|&v| v == 0));
     assert!(read("12s-wake", 12.).as_raw().iter().max().unwrap() < &50);
 
     let probe = |name: &str| {

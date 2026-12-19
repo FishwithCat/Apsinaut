@@ -2,6 +2,7 @@
 //! feed identical display points. Camera corrections never reach the solver.
 mod emission;
 mod shock;
+mod wake;
 use crate::{
     body::{RenderSurface, SurfaceState},
     celestial::{SkyState, sample_sky},
@@ -19,6 +20,7 @@ use bevy::{
 };
 pub use emission::Emission;
 pub use shock::Shock;
+pub use wake::WakeLight;
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub enum Layer {
@@ -37,6 +39,7 @@ pub enum Angle {
     Axial,
     Downstream,
     Wide,
+    Trail,
 }
 
 #[derive(Resource, Clone, Copy)]
@@ -77,7 +80,7 @@ impl Plugin for MeteorPlugin {
                 .after(view::navigate)
                 .before(RenderSurface),
         )
-        .add_systems(Update, draw.after(RenderSurface))
+        .add_systems(Update, (draw, wake::draw).after(RenderSurface))
         .add_systems(Last, sea_time);
     }
 }
@@ -100,6 +103,7 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
         // Preserve the original evaluation order for the comparison poses.
         Angle::Side => position_m - 14. * north + 1.8 * up,
         Angle::Wide => position_m + 10. * side,
+        Angle::Trail => position_m + 50. * side,
         Angle::Oblique => position_m + DQuat::from_axis_angle(up, 45_f64.to_radians()) * side,
         Angle::Downstream => position_m - side.length() * Shock::new(p).nose,
         Angle::Axial => {
@@ -169,10 +173,8 @@ struct Meteor {
     #[uniform(3)]
     gas: Vec4,
     #[uniform(4)]
-    plume: Vec4,
-    #[uniform(5)]
     sun: Vec4,
-    #[uniform(6)]
+    #[uniform(5)]
     shape: Vec4,
 }
 
@@ -204,8 +206,9 @@ fn spawn(
         (rock, 0.),
         (Mesh::from(Rectangle::new(2., 2.)), 1.),
         (shock::mesh(), 2.),
+        (Mesh::from(Rectangle::default()), 3.),
     ] {
-        commands.spawn((
+        let mut entity = commands.spawn((
             NoFrustumCulling,
             RenderLayers::layer(0).with(1),
             Mesh3d(meshes.add(mesh)),
@@ -215,10 +218,12 @@ fn spawn(
                 shape: Vec4::ZERO,
                 surface: Vec4::ZERO,
                 gas: Vec4::ZERO,
-                plume: Vec4::ZERO,
                 sun: Vec4::ZERO,
             })),
         ));
+        if layer == 3. {
+            entity.insert((wake::Wake::default(), Visibility::Hidden));
+        }
     }
 }
 
@@ -241,17 +246,9 @@ fn draw(
     let p = entry.point(t);
     let head = relative_head(p, orbit.observer_m(&BODY, &surface));
     let shock = Shock::new(p);
-    // Retain only the old chord length until the wake has a history.
-    let span_m = entry
-        .point(t - 0.08)
-        .position_m
-        .distance(p.position_m)
-        .min(16.);
     let light = Emission::new(p, view.gas_scale);
     let rock = matches!(view.layer, Layer::Combined | Layer::Rock);
     let gas = matches!(view.layer, Layer::Combined | Layer::Gas);
-    let wake = matches!(view.layer, Layer::Combined | Layer::Wake)
-        && p.air_relative_velocity_m_s != DVec3::ZERO;
     // In natural light, test the ray toward the Sun against the Earth sphere.
     let sun = if sky.studio {
         Vec3::new(-0.52, -0.48, 0.71).normalize().extend(1.)
@@ -266,13 +263,12 @@ fn draw(
         material.shape = Vec4::new(
             shock.gap_r as f32,
             shock.thickness_r as f32,
-            (span_m / p.radius_m) as f32,
+            view.gas_scale as f32,
             0.,
         );
         material.surface = light.surface.extend(f32::from(rock));
         material.gas = (light.head * shock.visibility as f32 * f32::from(gas))
             .extend(f32::from(p.height_m <= p.radius_m));
-        material.plume = (light.wake * f32::from(wake)).extend(t as f32);
         material.sun = sun;
     }
 }
