@@ -61,31 +61,27 @@ pub fn smooth(a: f64, b: f64, value: f64) -> f64 {
     t * t * (3. - 2. * t)
 }
 
-fn home_distance(p: DVec3) -> f64 {
-    p.distance(super::position_m(
-        110.95113_f64.to_radians(),
-        19.60392_f64.to_radians(),
-        0.,
-    ))
-}
+const WIDTH: usize = 5400;
+const HEIGHT: usize = 2700;
 
-const BAKED_M: f64 = 4_000.;
-
-/// Packaged ETOPO intermediate scale. The input uses north-first 4 arc-minute
-/// cells. Interpolate decoded meters, wrapping longitude at the date line.
-fn overview([lon, lat]: [f64; 2]) -> f64 {
+/// Decode once at startup to keep decompression out of the first zoom.
+pub(super) fn overview_cells() -> &'static [u8] {
     use std::{io::Read, sync::OnceLock};
-    const WIDTH: usize = 5400;
-    const HEIGHT: usize = 2700;
     static INDEX: OnceLock<Vec<u8>> = OnceLock::new();
-    let cells = INDEX.get_or_init(|| {
+    INDEX.get_or_init(|| {
         let bytes = include_bytes!("../../assets/earth/overview.zlib");
         let mut data = vec![0; WIDTH * HEIGHT];
         flate2::read::ZlibDecoder::new(&bytes[..])
             .read_exact(&mut data)
             .expect("embedded ETOPO overview");
         data
-    });
+    })
+}
+
+/// Packaged ETOPO intermediate scale. The input uses north-first 4 arc-minute
+/// cells. Interpolate decoded meters, wrapping longitude at the date line.
+fn overview([lon, lat]: [f64; 2]) -> f64 {
+    let cells = overview_cells();
     let x = ((lon + 180.) * 15. - 0.5).rem_euclid(WIDTH as f64);
     let y = ((90. - lat) * 15. - 0.5).clamp(0., (HEIGHT - 1) as f64);
     let row = |j: usize| {
@@ -272,7 +268,6 @@ pub(crate) struct Stream {
 
 impl Stream {
     pub fn update(&mut self, focus: DVec3, requested: bool, delta: f64) {
-        let requested = requested && home_distance(focus) > BAKED_M;
         if self.enabled != requested {
             self.enabled = requested;
             self.revision += 1;
@@ -322,9 +317,6 @@ impl Stream {
     }
 
     pub fn status(&self, focus: DVec3) -> &'static str {
-        if home_distance(focus) <= BAKED_M {
-            return "Wenchang";
-        }
         if !self.enabled {
             return "Globe";
         }
@@ -355,8 +347,7 @@ impl Stream {
     /// Blend between ETOPO in the wider field and Copernicus near
     /// the target. A failed request leaves the overview in place.
     pub fn terrain(&self, point: DVec3, distance: f64) -> (f64, f64) {
-        let strength = (1. - smooth(OVERVIEW_M * 0.5, OVERVIEW_M, distance))
-            * smooth(BAKED_M, 9000., home_distance(point));
+        let strength = 1. - smooth(OVERVIEW_M * 0.5, OVERVIEW_M, distance);
         if strength == 0. {
             return (0., 0.);
         }

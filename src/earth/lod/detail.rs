@@ -4,6 +4,9 @@ use super::{DVec3, RADIUS_M, Site};
 use crate::earth::dem::{MAX_ZOOM_M, OVERVIEW_M, Stream, smooth};
 use std::collections::HashMap;
 
+// Below this height projected spacing never exceeds the 46 m floor.
+pub(super) const MIN_ZOOM_M: f64 = 46. / 0.034;
+
 pub(super) type Triangle = (usize, [usize; 3]);
 
 #[derive(Copy, Clone, Default)]
@@ -16,7 +19,6 @@ pub(super) struct Detail<'a> {
     pub field: &'a Stream,
     pub center: DVec3,
     pub zoom: f64,
-    pub frame: bevy::math::DMat3,
 }
 
 impl Detail<'_> {
@@ -27,14 +29,23 @@ impl Detail<'_> {
     /// The outer support includes chords that cross the disk without any
     /// vertex inside it. Split long edges first to bound triangle aspect.
     fn split(&self, a: DVec3, b: DVec3) -> Option<(f64, f64)> {
-        let length = a.distance(b);
-        let distance = self.distance((a + b) * 0.5);
-        if distance > OVERVIEW_M + length {
+        // Both patches touching a split edge must participate. Test the
+        // chord itself against the support sphere used to admit patches.
+        let (a, b) = if a.to_array() <= b.to_array() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let edge = b - a;
+        let t = ((self.center - a).dot(edge) / edge.length_squared()).clamp(0., 1.);
+        if (a + edge * t).distance_squared(self.center) > (OVERVIEW_M + 10_000.).powi(2) {
             return None;
         }
+        let length = edge.length();
+        let distance = self.distance(a + edge * 0.5);
         let projected = (0.034 * self.zoom).min(3200. + 0.008 * self.zoom);
         let spacing = 46_f64
-            .max((0.052 * distance).min(3000. + 0.027 * distance))
+            .max((0.08 * distance).min(4800. + 0.055 * distance))
             .max(projected);
         if length <= spacing {
             return None;
@@ -45,14 +56,14 @@ impl Detail<'_> {
     pub fn refine(
         &self,
         sites: &mut Vec<Site>,
-        faces: Vec<Triangle>,
+        faces: &[Triangle],
     ) -> (Vec<Triangle>, Vec<Influence>) {
         let mut midpoints = HashMap::new();
-        let mut triangles = Vec::with_capacity(faces.len() + 24000);
+        let mut triangles = Vec::with_capacity(faces.len());
         let mut pending = Vec::new();
         let mut parents = Vec::new();
         let original = sites.len();
-        for (id, ids) in faces {
+        for &(id, ids) in faces {
             let [a, b, c] = ids.map(|i| sites[i].point);
             let reach = OVERVIEW_M + 10_000. + 4. * a.distance(b).max(a.distance(c));
             if a.distance_squared(self.center) > reach * reach {
@@ -82,7 +93,6 @@ impl Detail<'_> {
                     sites.push(Site {
                         point: (a.point + b.point) * 0.5,
                         height: (a.height + b.height) * 0.5,
-                        shore: (a.shore + b.shore) * 0.5,
                         shelter: (a.shelter + b.shelter) * 0.5,
                     });
                     parents.push((i, j, w));
@@ -105,7 +115,7 @@ impl Detail<'_> {
             }
             let radial = site.point.normalize();
             let p = radial * RADIUS_M;
-            let (height, weight) = self.field.terrain(self.frame * p, self.center.distance(p));
+            let (height, weight) = self.field.terrain(p, self.center.distance(p));
             let mix = weight * strength;
             let mut position = site.point.lerp(radial * (RADIUS_M + height), mix);
             let mut h = site.height + (height as f32 - site.height) * mix as f32;

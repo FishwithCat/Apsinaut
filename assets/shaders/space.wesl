@@ -17,7 +17,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun = globe_sun(view.world_from_view);
     let field = stars(ray, 150.0) * 0.6 + stars(ray, 245.0) * 0.25;
     var space = vec3(0.002, 0.005, 0.015) + field * vec3(0.7, 0.86, 1.0);
-    if natural() { space = sky_background(view.world_position * EARTH_RADIUS,ray,sun,space); }
+    if natural() {
+        space = sky_background(view.world_position * EARTH_RADIUS,ray,sun,space);
+    } else {
+        space *= smoothstep(4500.0,42000.0,(length(view.world_position)-1.0)*EARTH_RADIUS);
+    }
     let distance = length(in.world_position.xyz - view.world_position) * EARTH_RADIUS;
     return vec4(atmosphere(view.world_position * EARTH_RADIUS, ray, distance, sun, space), 1.0);
 }

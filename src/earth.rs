@@ -11,8 +11,6 @@ use bevy::{
 
 use crate::view::Orbit;
 
-pub(crate) const FACETS: &[u8] = include_bytes!("../assets/earth/wenchang-facets.bin");
-
 pub const RADIUS_M: f64 = 6_371_000.0;
 
 /// Earth-fixed Cartesian position in meters. Angles in radians, positive east and
@@ -23,12 +21,9 @@ pub fn position_m(lon: f64, lat: f64, height_m: f64) -> DVec3 {
     DVec3::new(equatorial * east, north, equatorial * greenwich) * (RADIUS_M + height_m)
 }
 
-/// Wenchang east, up and south unit axes expressed in Earth-fixed coordinates.
-pub(crate) fn launch_frame() -> bevy::math::DMat3 {
-    let lon = 110.95113_f64.to_radians();
-    let up = position_m(lon, 19.60392_f64.to_radians(), 0.) / RADIUS_M;
-    let east = DVec3::new(lon.cos(), 0., -lon.sin());
-    bevy::math::DMat3::from_cols(east, up, east.cross(up))
+/// The same periodic wave lattice covers both poles and the date line.
+fn ocean_origin(eye: DVec3) -> Vec3 {
+    eye.rem_euclid(DVec3::splat(4096.)).as_vec3()
 }
 
 /// Globe transforms and camera-relative offsets use one radius per unit.
@@ -65,11 +60,10 @@ struct Surface {
     #[storage(2, read_only)]
     lighting: Handle<ShaderBuffer>,
 
-    /// Earth-fixed offsets in meters to periodic launch-frame wave coordinates.
     #[uniform(0)]
-    ocean_from_eye: Mat4,
-    #[storage(1, read_only)]
-    facets: Handle<ShaderBuffer>,
+    terrain: Vec4,
+    #[uniform(0)]
+    ocean: Vec4,
 }
 
 impl Material for Surface {
@@ -82,115 +76,111 @@ impl Material for Surface {
 }
 
 #[derive(Resource)]
-pub(crate) struct Earth {
-    pub mesh: Handle<Mesh>,
-    pub facets: Handle<ShaderBuffer>,
+struct Earth {
     planet: lod::Planet,
+    material: Handle<Surface>,
 }
 
 impl FromWorld for Earth {
     fn from_world(world: &mut World) -> Self {
+        dem::overview_cells();
         Self {
-            mesh: world.resource::<Assets<Mesh>>().reserve_handle(),
             planet: lod::Planet::load(),
-            facets: world
-                .resource_mut::<Assets<ShaderBuffer>>()
-                .add(ShaderBuffer::new(
-                    FACETS.to_vec(),
-                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
-                )),
+            material: world.resource::<Assets<Surface>>().reserve_handle(),
         }
     }
 }
 
 fn spawn_earth(
     lighting: Res<crate::lighting::Lighting>,
-    mut commands: Commands,
     earth: Res<Earth>,
     mut materials: ResMut<Assets<Surface>>,
 ) {
-    commands.spawn((
-        crate::view::GlobeLayer,
-        Name::new("Earth"),
-        NoFrustumCulling,
-        Mesh3d(earth.mesh.clone()),
-        MeshMaterial3d(materials.add(Surface {
-            lighting: lighting.0.clone(),
-            ocean_from_eye: Mat4::IDENTITY,
-            facets: earth.facets.clone(),
-        })),
-    ));
+    materials
+        .insert(
+            earth.material.id(),
+            Surface {
+                lighting: lighting.0.clone(),
+                terrain: Vec4::ZERO,
+                ocean: Vec4::ZERO,
+            },
+        )
+        .unwrap();
 }
 
-pub(crate) fn stream_detail(
-    orbit: Res<Orbit>,
-    track: Res<crate::ascent::Track>,
-    time: Res<Time>,
-    mut stream: ResMut<dem::Stream>,
-    capture: Option<Res<crate::capture::Capture>>,
-) {
-    use crate::capture::Capture;
-    if std::env::var_os("APSINAUT_BASE_GLOBE").is_some() {
-        return;
-    }
-    let focus = orbit.eye_m().normalize() * RADIUS_M;
-    // Keep the original reference sequences offline and deterministic.
-    let requested = match capture.as_deref() {
-        Some(Capture::Landing(_) | Capture::LandingVideo(_)) => true,
-        Some(_) => false,
-        None => !track.active() && orbit.altitude_m <= dem::MAX_ZOOM_M,
-    };
-    stream.update(focus, requested, time.delta_secs_f64());
+pub(crate) fn stream_detail(orbit: Res<Orbit>, time: Res<Time>, mut stream: ResMut<dem::Stream>) {
+    let requested =
+        orbit.altitude_m < dem::MAX_ZOOM_M && std::env::var_os("APSINAUT_BASE_GLOBE").is_none();
+    stream.update(orbit.subpoint_m(), requested, time.delta_secs_f64());
+}
+
+#[derive(Default)]
+struct TerrainView {
+    previous: Option<(lod::View, u64)>,
+    cache: lod::PatchCache,
+    drawn: std::collections::HashMap<usize, (Entity, Handle<Mesh>)>,
 }
 
 fn select_detail(
+    mut commands: Commands,
     orbit: Res<Orbit>,
-    track: Res<crate::ascent::Track>,
     earth: Res<Earth>,
     mut camera: Single<(&Camera, &Projection, &mut Transform), With<Camera3d>>,
     (mut meshes, mut surfaces): (ResMut<Assets<Mesh>>, ResMut<Assets<Surface>>),
-    mut previous: Local<Option<(DVec3, f64, bool, u64)>>,
+    mut state: Local<TerrainView>,
     mut stream: ResMut<dem::Stream>,
 ) {
     let (camera, projection, transform) = &mut *camera;
     let Projection::Perspective(lens) = &**projection else {
         return;
     };
-    let viewport = camera.physical_viewport_size().map_or(800, |size| size.y);
-    let focal_px = 0.5 * f64::from(viewport) / (0.5 * f64::from(lens.fov)).tan();
-    let eye = track.eye_m().unwrap_or_else(|| orbit.eye_m());
-    let key = (eye, focal_px, track.active(), stream.revision);
-    // Turning in place resets the transform to nominal altitude. Restore
-    // the terrain correction without rebuilding the camera-relative mesh.
-    if previous.as_ref() == Some(&key) {
-        if !track.active() && orbit.is_changed() {
+    let viewport = camera
+        .physical_viewport_size()
+        .unwrap_or(UVec2::new(1280, 800));
+    let half_height = 0.5 * f64::from(viewport.y.max(1));
+    let focal_px = half_height / (0.5 * f64::from(lens.fov)).tan();
+    let view = lod::View {
+        center: orbit.subpoint_m(),
+        zoom: orbit.altitude_m,
+        focal_px,
+        forward: transform.forward().as_dvec3(),
+        half_angle: (half_height.hypot(0.5 * f64::from(viewport.x)) / focal_px).atan(),
+    };
+    let key = (view, stream.revision);
+    if state.previous == Some(key) {
+        if orbit.is_changed() {
+            let eye = orbit.eye_m();
             transform.translation = render_position(eye + eye.normalize() * stream.ground_m);
         }
         return;
     }
-    let eye = if track.active() {
-        eye
-    } else {
-        earth.planet.orbit_eye(eye)
-    };
-    let (mesh, actual) =
-        earth
-            .planet
-            .mesh(eye, focal_px, track.active(), &stream, orbit.altitude_m);
-    if !track.active() {
-        transform.translation = render_position(actual);
-        for (_, surface) in surfaces.iter_mut() {
-            surface.ocean_from_eye = earth.planet.ocean_from_eye(actual);
+    let frame = state.cache.update(&earth.planet, view, &stream);
+    transform.translation = render_position(frame.eye);
+    stream.ground_m = frame.eye.length() - RADIUS_M - view.zoom;
+    let mut surface = surfaces.get_mut(&earth.material).unwrap();
+    surface.terrain = render_position(state.cache.origin - frame.eye).extend(0.);
+    surface.ocean = ocean_origin(frame.eye).extend(0.);
+    for (id, mesh) in frame.changes {
+        if let Some(mesh) = mesh {
+            if let Some((_, handle)) = state.drawn.get(&id) {
+                meshes.insert(handle.id(), mesh).unwrap();
+            } else {
+                let handle = meshes.add(mesh);
+                // PatchCache culls in f64 before allocating any GPU asset.
+                let entity = commands
+                    .spawn((
+                        NoFrustumCulling,
+                        Mesh3d(handle.clone()),
+                        MeshMaterial3d(earth.material.clone()),
+                    ))
+                    .id();
+                state.drawn.insert(id, (entity, handle));
+            }
+        } else if let Some((entity, _)) = state.drawn.remove(&id) {
+            commands.entity(entity).despawn();
         }
-        stream.ground_m = actual.length() - RADIUS_M - orbit.altitude_m;
     }
-    meshes.insert(earth.mesh.id(), mesh).unwrap();
-    *previous = Some(key);
-}
-
-#[cfg(test)]
-pub(crate) fn full_patch() -> Mesh {
-    lod::Planet::load().full_patch()
+    state.previous = Some(key);
 }
 
 /// Mean signed neighbor grade in meters per meter for orbital hillshading.

@@ -1,19 +1,16 @@
-//! Progressive Earth mesh. One index space covers both the Wenchang inset
-//! and the rest of the sphere. Positions are f64 meters from Earth's center
-//! along Wenchang east, up and south, including in globe mode.
+//! Global progressive mesh in Earth-fixed meters. Collapse selection is shared
+//! across all patches so every copy of a boundary vertex moves identically.
+mod patches;
+pub(super) use patches::{PatchCache, View};
 mod detail;
 use super::{RADIUS_M, dem::Stream, position_m, terrain_lift_m};
 use bevy::{
-    asset::RenderAssetUsages,
-    math::{DMat3, DVec3},
-    prelude::*,
-    render::render_resource::PrimitiveTopology,
+    asset::RenderAssetUsages, math::DVec3, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Site {
     point: DVec3,
-    shore: f32,
     height: f32,
     shelter: f32,
 }
@@ -31,10 +28,10 @@ struct Face {
 }
 
 pub(super) struct Planet {
-    frame: DMat3,
+    patches: Vec<patches::Patch>,
+    batches: Vec<patches::Patch>,
     sites: Vec<Site>,
     faces: Vec<Face>,
-    local_colors: Vec<[f32; 4]>,
     operations: Vec<Collapse>,
     min_focal_px: f64,
     morph: f64,
@@ -58,54 +55,30 @@ fn float_at(bytes: &[u8], at: usize) -> f32 {
 
 impl Planet {
     pub fn load() -> Self {
-        let patch = include_bytes!("../../assets/earth/wenchang.bin");
         let globe = include_bytes!("../../assets/earth/globe.bin");
-        assert_eq!(&globe[..4], b"LOD1");
-        let [local_count, local_faces, extra, count] = [4, 8, 12, 16].map(|i| u32_at(globe, i));
-        assert_eq!(u32_at(patch, 0), local_count);
-        let n = local_count + extra;
+        assert_eq!(&globe[..4], b"LOD2");
+        let n = u32_at(globe, 4);
+        let count = u32_at(globe, 8);
         let total_faces = 2 * n - 4;
-        let (vertices, triangles) = patch[4..].split_at(local_count * 16);
-        let (outside, rest) = globe[28..].split_at(extra * 10);
+        let (vertices, rest) = globe[20..].split_at(n * 10);
         let (colors, rest) = rest.split_at(total_faces * 4);
-        let (shell, ops) = rest.split_at((total_faces - local_faces) * 12);
-        assert_eq!(triangles.len(), local_faces * 11);
+        let (shell, ops) = rest.split_at(total_faces * 12);
         assert_eq!(ops.len(), count * 12);
-
-        let frame = super::launch_frame();
         let mut sites = Vec::with_capacity(n);
-        for v in vertices.as_chunks::<16>().0.iter() {
-            let [x, y, z] = [0, 4, 8].map(|i| f64::from(float_at(v, i)));
-            sites.push(Site {
-                point: DVec3::new(x, y + RADIUS_M, z),
-                shore: float_at(v, 12),
-                height: 0.,
-                shelter: 0.,
-            });
-        }
-        for v in outside.as_chunks::<10>().0.iter() {
+        for v in vertices.as_chunks::<10>().0 {
             let [lon, lat] = [0, 4].map(|i| f64::from(float_at(v, i)));
-            let h = f64::from(i16::from_le_bytes([v[8], v[9]]));
+            let height = i16::from_le_bytes([v[8], v[9]]);
             sites.push(Site {
-                point: frame.transpose() * position_m(lon, lat, h),
-                shore: 0.,
-                height: 0.,
+                point: position_m(lon, lat, f64::from(height)),
+                height: f32::from(height),
                 shelter: 0.,
             });
         }
-        let mut local_colors = Vec::with_capacity(local_faces);
-        let local = triangles.as_chunks::<11>().0.iter().map(|t| {
-            let h = i16::from_le_bytes([t[9], t[10]]);
-            local_colors.push(color(&t[6..], -f32::from(h)));
-            [0, 2, 4].map(|i| u16::from_le_bytes([t[i], t[i + 1]]) as usize)
-        });
-        let outer = shell
+        let faces: Vec<_> = shell
             .as_chunks::<12>()
             .0
             .iter()
-            .map(|t| [0, 4, 8].map(|i| u32_at(t, i)));
-        let faces: Vec<_> = local
-            .chain(outer)
+            .map(|t| [0, 4, 8].map(|i| u32_at(t, i)))
             .zip(colors.as_chunks::<4>().0.iter())
             .map(|(corners, c)| Face {
                 corners,
@@ -114,9 +87,6 @@ impl Planet {
             .collect();
         // Measure shelter on the source surface once. Recomputing it from
         // the current neighbors would make lighting jump at every collapse.
-        for site in &mut sites {
-            site.height = (site.point.length() - RADIUS_M).max(0.) as f32;
-        }
         let heights: Vec<_> = sites
             .iter()
             .map(|s| s.height + terrain_lift_m(s.height as f64) as f32)
@@ -127,7 +97,7 @@ impl Planet {
         for (site, value) in sites.iter_mut().zip(shelter) {
             site.shelter = value;
         }
-        let operations = ops
+        let operations: Vec<_> = ops
             .as_chunks::<12>()
             .0
             .iter()
@@ -138,13 +108,13 @@ impl Planet {
             })
             .collect();
         Self {
-            frame,
+            patches: patches::partition(&sites, &faces, &operations, 750_000.),
+            batches: patches::partition(&sites, &faces, &operations, 2_500_000.),
             sites,
             faces,
-            local_colors,
             operations,
-            min_focal_px: f64::from(float_at(globe, 20)),
-            morph: f64::from(float_at(globe, 24)),
+            min_focal_px: f64::from(float_at(globe, 12)),
+            morph: f64::from(float_at(globe, 16)),
         }
     }
 
@@ -172,80 +142,18 @@ impl Planet {
         Selection { indices, moving }
     }
 
-    /// Blend from sea-level zoom in orbit to clearance above the actual
-    /// triangle under the camera. A radial ray intersects one convex cone
-    /// on the closed fine mesh. The surface is planar inside that cone.
-    pub fn orbit_eye(&self, nominal: DVec3) -> DVec3 {
-        let weight = 1. - relief_weight(nominal.length() - RADIUS_M);
-        if weight == 0. {
-            return nominal;
-        }
-        let direction = nominal.normalize();
-        let ray = self.frame.transpose() * direction;
-        for face in &self.faces {
-            let [a, b, c] = face.corners.map(|i| self.sites[i].point);
-            if a.cross(b).dot(ray) < 0. || b.cross(c).dot(ray) < 0. || c.cross(a).dot(ray) < 0. {
-                continue;
-            }
-            let normal = (b - a).cross(c - a);
-            let height = normal.dot(a) / normal.dot(ray) - RADIUS_M;
-            return nominal + direction * (weight * height);
-        }
-        unreachable!("Missing radial intersection on the closed Earth mesh")
-    }
-
-    /// Map Earth-fixed, camera-relative meters to launch axes. Reduce the
-    /// origin in f64 before narrowing. The wave lattice repeats every 4096 m
-    /// on each axis (see ocean.wesl), including across the date line.
-    pub(super) fn ocean_from_eye(&self, eye: DVec3) -> Mat4 {
-        let rotation = self.frame.transpose();
-        let origin = (rotation * eye).rem_euclid(DVec3::splat(4096.));
-        Mat4::from_mat3_translation(rotation.as_mat3(), origin.as_vec3())
-    }
-
-    /// Globe eye is Earth-fixed. Ascent eye is in the launch frame,
-    /// relative to Earth's center. Subtract the latter before narrowing.
-    pub fn mesh(
-        &self,
-        camera_m: DVec3,
-        focal_px: f64,
-        ascent: bool,
-        stream: &Stream,
-        zoom: f64,
-    ) -> (Mesh, DVec3) {
-        let eye = if ascent {
-            camera_m
-        } else {
-            self.frame.transpose() * camera_m
-        };
-        // Oblique views show long, nearly edge-on silhouettes. Use a
-        // tighter error budget there than in the nadir globe view.
-        let selection = self.select(eye, if ascent { 2.5 * focal_px } else { focal_px });
-        let detail = (!ascent && zoom < super::dem::MAX_ZOOM_M && stream.enabled()).then(|| {
-            detail::Detail {
-                field: stream,
-                center: eye.normalize() * RADIUS_M,
-                zoom,
-                frame: self.frame,
-            }
-        });
-        self.render(eye, &selection, ascent, detail)
-    }
-
-    fn render(
-        &self,
-        mut eye: DVec3,
-        selection: &Selection,
-        ascent: bool,
-        detail: Option<detail::Detail>,
-    ) -> (Mesh, DVec3) {
-        let relief = relief_weight(eye.length() - RADIUS_M);
+    /// Resolve collapses and continuous morphs once for the whole visible set.
+    fn surface(&self, eye: DVec3, focal_px: f64, zoom: f64) -> (Selection, Vec<Site>) {
+        let selection = self.select(eye, focal_px);
+        let relief = relief_weight(zoom);
         let mut sites = self.sites.clone();
-        for (i, site) in sites.iter_mut().enumerate() {
-            if selection.indices[i] == i {
-                let lift = terrain_lift_m(f64::from(site.height)) * relief;
-                site.point += site.point.normalize() * lift;
-                site.height += lift as f32;
+        if relief > 0. {
+            for site in &mut sites {
+                if site.height > 1000. {
+                    let lift = terrain_lift_m(f64::from(site.height)) * relief;
+                    site.point += site.point.normalize() * lift;
+                    site.height += lift as f32;
+                }
             }
         }
         for &(i, j, t) in &selection.moving {
@@ -253,124 +161,76 @@ impl Planet {
             sites[i] = Site {
                 point: a.point.lerp(b.point, t),
                 height: a.height + (b.height - a.height) * t as f32,
-                shore: a.shore + (b.shore - a.shore) * t as f32,
                 shelter: a.shelter + (b.shelter - a.shelter) * t as f32,
             };
         }
-        // The scripted ascent horizon stays inside the launch rim.
-        let faces = if ascent {
-            &self.faces[..self.local_colors.len()]
-        } else {
-            &self.faces
-        };
-        let active: Vec<_> = faces
-            .iter()
-            .enumerate()
-            .filter_map(|(id, face)| selection.face(face).map(|tri| (id, tri)))
-            .collect();
-        let (triangles, influence) = if let Some(patch) = detail {
-            let result = patch.refine(&mut sites, active);
-            let ray = eye.normalize();
-            if let Some(surface) = detail::contact(&sites, &result.0, ray) {
-                let correction = surface * (1. - relief_weight(patch.zoom));
-                eye = ray * (RADIUS_M + patch.zoom + correction);
-            }
-            result
-        } else {
-            (active, Vec::new())
-        };
-        let latitude = (self.frame * eye.normalize())
-            .y
-            .clamp(-1., 1.)
-            .asin()
-            .to_degrees()
-            .abs() as f32;
-        let mut points = vec![Vec3::ZERO; sites.len()];
-        for (i, site) in sites.iter().enumerate() {
-            if i < selection.indices.len() && selection.indices[i] != i {
-                continue;
-            }
-            let corrected = site.point;
-            points[i] = if ascent {
-                (corrected - eye).as_vec3()
-            } else {
-                super::render_position(self.frame * (corrected - eye))
-            };
-        }
 
-        let mut positions = Vec::new();
-        let mut colors = Vec::new();
-        let mut lighting = Vec::new();
-        let mut uv = Vec::new();
-        let mut slopes = Vec::new();
-        for (index, ids) in triangles {
-            let face = &faces[index];
+        (selection, sites)
+    }
+
+    fn emit(
+        &self,
+        origin: DVec3,
+        sites: &[Site],
+        triangles: &[detail::Triangle],
+        influence: &[detail::Influence],
+    ) -> Mesh {
+        let points: Vec<_> = sites
+            .iter()
+            .map(|site| super::render_position(site.point - origin))
+            .collect();
+        let n = triangles.len() * 3;
+        let mut positions = Vec::with_capacity(n);
+        let mut colors = Vec::with_capacity(n);
+        let mut lighting = Vec::with_capacity(n);
+        let mut uv = Vec::with_capacity(n);
+        let mut slopes = Vec::with_capacity(n);
+        for &(index, ids) in triangles {
+            let face = &self.faces[index];
             let p = ids.map(|i| points[i]);
             let [a, b, c] = p;
-            let size = (b - a).cross(c - a).length().sqrt();
-            if ascent {
-                uv.extend(ids.map(|i| [sites[i].shore, size]));
-                colors.extend([self.local_colors[index]; 3]);
+            // Near the end of a collapse two distinct f64 corners can
+            // coincide in the vertex buffer. Omit the zero-area pair.
+            if a == b || b == c || a == c {
+                continue;
+            }
+            // Solve the height gradient once per face. Screen derivatives
+            // of kilometer-scale heights lose precision near the ground.
+            let [x, y, z] = ids.map(|i| sites[i].height);
+            let dx = (b - a) * RADIUS_M as f32;
+            let dy = (c - a) * RADIUS_M as f32;
+            let cross = dx.cross(dy);
+            let slope = (dy.cross(cross) * (x - y) + cross.cross(dx) * (x - z))
+                / cross.length_squared().max(1e-12);
+            slopes.extend([slope.to_array(); 3]);
+
+            let detail = ids.map(|i| influence.get(i).copied().unwrap_or_default());
+            let weight = detail.iter().map(|d| d.weight).sum::<f32>() / 3.;
+            let mut color = if weight > 0. {
+                let latitude = sites[ids[0]].point.normalize().y.asin().abs().to_degrees() as f32;
+                detail::tint(face.color, ids.map(|i| sites[i]), weight, latitude)
             } else {
-                // Solve the height gradient once per face. Screen derivatives
-                // of kilometer-scale heights lose precision near the ground.
-                let [x, y, z] = ids.map(|i| sites[i].height);
-                let dx = (b - a) * RADIUS_M as f32;
-                let dy = (c - a) * RADIUS_M as f32;
-                let cross = dx.cross(dy);
-                let slope = (dy.cross(cross) * (x - y) + cross.cross(dx) * (x - z))
-                    / cross.length_squared().max(1e-12);
-                slopes.extend([slope.to_array(); 3]);
-                let local = index < self.local_colors.len();
-                let detail = ids.map(|i| influence.get(i).copied().unwrap_or_default());
-                let weight = detail.iter().map(|d| d.weight).sum::<f32>() / 3.;
-                let material = if weight > 0. {
-                    detail::tint(face.color, ids.map(|i| sites[i]), weight, latitude)
-                } else {
-                    face.color
-                };
-                for (i, d) in ids.into_iter().zip(detail) {
-                    let mut color = material;
-                    if local && weight == 0. {
-                        uv.push(sites[i].point.xz().as_vec2().to_array());
-                        let shore = sites[i].shore.abs();
-                        color[3] = if color[3] > 0.5 { 1. + shore } else { -shore };
-                    } else {
-                        // Beyond the baked paint, UV.y carries DEM coverage.
-                        // Interpolated alpha traces the new shoreline.
-                        uv.push([1e7, d.weight]);
-                        color[3] += (d.water - color[3]) * d.weight;
-                    }
-                    colors.push(color);
-                }
+                face.color
+            };
+            for d in detail {
+                uv.push([0., d.weight]);
+                color[3] = face.color[3] + (d.water - face.color[3]) * d.weight;
+                colors.push(color);
             }
             positions.extend(p.map(|v| v.to_array()));
             let shelter = ids.map(|i| sites[i].shelter).iter().sum::<f32>() / 3.;
             lighting.extend(ids.map(|i| [sites[i].height, shelter]));
         }
-        let mesh = Mesh::new(
+
+        Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, lighting)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        let mesh = if ascent {
-            mesh.with_computed_flat_normals()
-        } else {
-            mesh.with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, slopes)
-        };
-        (mesh, self.frame * eye)
-    }
-
-    #[cfg(test)]
-    pub fn full_patch(&self) -> Mesh {
-        let exact = Selection {
-            indices: (0..self.sites.len()).collect(),
-            moving: vec![],
-        };
-        self.render(DVec3::Y * RADIUS_M, &exact, true, None).0
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, slopes)
     }
 }
 
@@ -404,7 +264,7 @@ mod tests {
     }
 
     fn eye(lon: f64, lat: f64, h: f64) -> DVec3 {
-        globe().frame.transpose() * position_m(lon.to_radians(), lat.to_radians(), h)
+        position_m(lon.to_radians(), lat.to_radians(), h)
     }
 
     fn verify(selection: &Selection) -> usize {
@@ -441,19 +301,15 @@ mod tests {
 
     #[test]
     fn ocean_coordinates_stay_fixed_across_render_origins() {
-        let planet = globe();
         let period = DVec3::splat(4096.);
         for (lon, lat) in [(110.95113, 19.60392), (180., 0.), (0., 90.), (0., -90.)] {
-            let sample = eye(lon, lat, 0.);
-            let point = planet.frame * sample;
+            let point = eye(lon, lat, 0.);
             for offset in [DVec3::new(14., 1.8, -7.), DVec3::new(-27., 8., 32.)] {
                 let origin = point + offset;
-                let local = planet
-                    .ocean_from_eye(origin)
-                    .transform_point3((point - origin).as_vec3());
-                let delta = local.as_dvec3() - sample;
+                let local = super::super::ocean_origin(origin) + (point - origin).as_vec3();
+                let delta = local.as_dvec3() - point;
                 let error = delta - period * (delta / period).round();
-                // 1 mm covers f32 matrix rounding within one 4096 m period,
+                // 1 mm covers f32 addition and rounding within one 4096 m period,
                 // and is less than 1/400 of the smallest wave facet.
                 assert!(error.length() < 0.001, "{lon}, {lat}: {error}");
             }
@@ -461,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_at_poles_dateline_and_patch_boundary() {
+    fn closed_at_poles_dateline_and_equator() {
         let globe = globe();
         let focal = 400. / 21_f64.to_radians().tan();
         for (lon, lat, h) in [
@@ -478,6 +334,95 @@ mod tests {
         }
     }
 
+    fn view_at(center: DVec3, zoom: f64) -> View {
+        View {
+            center,
+            zoom,
+            focal_px: 1042.,
+            forward: -center.normalize(),
+            half_angle: 0.65,
+        }
+    }
+
+    #[test]
+    fn zoom_reuses_patches_and_invalidates_changed_elevations() {
+        let planet = globe();
+        let center = eye(23., 19., 0.);
+        let mut cache = PatchCache::default();
+        let mut field = Stream::flat(center, 100.);
+        let first = cache.update(planet, view_at(center, 8.), &field);
+        assert!(!first.changes.is_empty());
+        assert!(first.changes.len() < planet.patches.len());
+        let again = cache.update(planet, view_at(center, 8.), &field);
+        assert!(again.changes.is_empty());
+        assert_eq!(first.eye, again.eye);
+        let higher = cache.update(planet, view_at(center, 9.), &field);
+        assert!(higher.changes.len() < first.changes.len());
+        // One meter of eye motion should leave the same terrain underneath.
+        // Allow 1 mm for chord sag on the two fine triangles.
+        assert!((higher.eye.distance(first.eye) - 1.).abs() < 0.001);
+        field = Stream::flat(center, 350.);
+        field.revision += 1;
+        let changed = cache.update(planet, view_at(center, 9.), &field);
+        assert!(!changed.changes.is_empty());
+        assert!((changed.eye.distance(higher.eye) - 250.).abs() < 0.001);
+    }
+
+    #[test]
+    fn rendered_edges_join_across_cached_patches_and_lod_changes() {
+        use std::collections::HashMap;
+        let planet = globe();
+        for (lon, lat) in [(180., 66.), (0., 90.), (0., -90.), (0., 0.)] {
+            let center = eye(lon, lat, 0.);
+            let field = Stream::flat(center, 100.);
+            let mut cache = PatchCache::default();
+            let mut meshes = HashMap::new();
+            for zoom in [8., 9., 2000., 400_000., 649_999., 650_001., 8.] {
+                let frame = cache.update(planet, view_at(center, zoom), &field);
+                for (id, mesh) in frame.changes {
+                    if let Some(m) = mesh {
+                        meshes.insert(id, m);
+                    } else {
+                        meshes.remove(&id);
+                    }
+                }
+                let mut edges = HashSet::new();
+                for mesh in meshes.values() {
+                    let points = mesh
+                        .attribute(Mesh::ATTRIBUTE_POSITION)
+                        .unwrap()
+                        .as_float3()
+                        .unwrap();
+                    for face in points.as_chunks::<3>().0 {
+                        for i in 0..3 {
+                            let a = face[i].map(f32::to_bits);
+                            let b = face[(i + 1) % 3].map(f32::to_bits);
+                            if a != b && !edges.remove(&(b, a)) {
+                                assert!(
+                                    edges.insert((a, b)),
+                                    "duplicate edge at {lon}, {lat}, {zoom}: {face:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+                // Only culled terrain may have an open boundary. Within the
+                // inner 300 km of the detail disk, copies must match exactly
+                // even after narrowing coordinates to the GPU representation.
+                assert!(!meshes.is_empty());
+                for (a, b) in edges {
+                    let distance = |bits: [u32; 3]| {
+                        Vec3::from_array(bits.map(f32::from_bits)).length() * RADIUS_M as f32
+                    };
+                    assert!(
+                        distance(a).min(distance(b)) > 300_000.,
+                        "crack at {lon}, {lat}, {zoom}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn refinement_is_local_and_reversible() {
         let globe = globe();
@@ -489,8 +434,10 @@ mod tests {
         let high = globe.select(eye(110.95113, 19.60392, 40_000_000.), focal);
         let low_res = globe.select(location, 600.);
         let local_faces = |s: &Selection| {
-            globe.faces[..globe.local_colors.len()]
+            globe
+                .faces
                 .iter()
+                .filter(|f| globe.sites[f.corners[0]].point.distance(location) < 2_000_000.)
                 .filter_map(|f| s.face(f))
                 .count()
         };
@@ -514,6 +461,41 @@ mod tests {
         // At most a handful of edges should finish morphing within two
         // meters of travel at this range. An entire level swap fails.
         assert!(counts[0].abs_diff(counts[1]) < 10 && counts[2].abs_diff(counts[3]) < 10);
+    }
+
+    fn landing_mesh(planet: &Planet, center: DVec3, field: &Stream, zoom: f64) -> (Mesh, DVec3) {
+        let mut cache = PatchCache::default();
+        let frame = cache.update(
+            planet,
+            View {
+                center,
+                zoom,
+                focal_px: 1042.,
+                forward: -center.normalize(),
+                half_angle: 0.65,
+            },
+            field,
+        );
+        let offset = super::super::render_position(cache.origin - frame.eye);
+        let mut vertices = Vec::new();
+        for (_, mesh) in frame.changes {
+            let Some(mesh) = mesh else { continue };
+            let points = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            vertices.extend(
+                points
+                    .iter()
+                    .map(|p| (Vec3::from_array(*p) + offset).to_array()),
+            );
+        }
+        (
+            Mesh::new(PrimitiveTopology::TriangleList, default())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices),
+            frame.eye,
+        )
     }
 
     fn rendered_clearance(mesh: &Mesh, actual: DVec3) -> f64 {
@@ -553,7 +535,7 @@ mod tests {
             (0., -90., 1.8),
         ] {
             let center = eye(lon, lat, 0.);
-            let field = Stream::flat(planet.frame * center, 123.);
+            let field = Stream::flat(center, 123.);
             let mut sites = planet.sites.clone();
             let selection = planet.select(eye(lon, lat, zoom), 1042.);
             for &(i, j, t) in &selection.moving {
@@ -570,9 +552,8 @@ mod tests {
                 field: &field,
                 center,
                 zoom,
-                frame: planet.frame,
             };
-            let (after, _) = patch.refine(&mut sites, faces);
+            let (after, _) = patch.refine(&mut sites, &faces);
             assert!(after.len() > before);
             let mut edges = HashSet::new();
             for (_, [a, b, c]) in after {
@@ -599,10 +580,9 @@ mod tests {
             (0., -90., 2700.),
             (-43.164, -22.957, -10.),
         ] {
-            let p = planet.frame * eye(lon, lat, 0.);
+            let p = eye(lon, lat, 0.);
             let field = Stream::flat(p, ground);
-            let nominal = planet.orbit_eye(p.normalize() * (RADIUS_M + height));
-            let (mesh, actual) = planet.mesh(nominal, 1042., false, &field, height);
+            let (mesh, actual) = landing_mesh(planet, p, &field, height);
             // At <46 m edge length, spherical chord sag and f32 rounding
             // total less than a millimeter at the observer.
             assert!(
@@ -632,8 +612,7 @@ mod tests {
             let measured = region.height(p, 0.).unwrap();
             let field = Stream::loaded(region);
             assert_eq!(field.status(p), source);
-            let nominal = planet.orbit_eye(p.normalize() * (RADIUS_M + h));
-            let (mesh, actual) = planet.mesh(nominal, 1042., false, &field, h);
+            let (mesh, actual) = landing_mesh(planet, p, &field, h);
             let interpolated = actual.length() - RADIUS_M - h;
             let clearance = rendered_clearance(&mesh, actual);
             println!(
@@ -661,8 +640,12 @@ mod tests {
             (0., -90.),
         ] {
             let nominal = position_m(lon.to_radians(), lat.to_radians(), 8.);
-            let actual = earth.orbit_eye(nominal);
-            let mesh = earth.mesh(actual, 1042., false, &Stream::default(), 8.).0;
+            let (mesh, actual) = landing_mesh(
+                earth,
+                nominal.normalize() * RADIUS_M,
+                &Stream::default(),
+                8.,
+            );
             let distance = rendered_clearance(&mesh, actual);
             // Allow 5 cm for f32 rounding on the largest regional faces
             // whose corners can be more than 100 km from this ray.

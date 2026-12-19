@@ -4,9 +4,9 @@ Run `cargo run` from the repository root to explore the low-poly Earth. The
 base mesh ships with the application. In globe mode, drag with the left
 mouse button to orbit and scroll to zoom from 40,000 km down to eye height.
 Right-click to land or press **G** to descend at the current subpoint.
-Press **W** to watch the [surf at Wenchang](#waves-and-shorelines) or **R**
-to reset. The view tilts toward the horizon below 300 km. Both camera
-modes share one Earth mesh and the same spherical atmosphere.
+Press **R** to reset. The view tilts toward the horizon below 300 km.
+Every location uses the same terrain, water and atmospheric rendering.
+Camera tracks are available only through [acceptance captures](#wenchang-ascent).
 
 ![Earth as rendered at startup](docs/earth.png)
 
@@ -23,14 +23,13 @@ camera freely or switch views without changing the position of the Sun.
 | **[** / **]** | Jump back or forward one hour, including while paused. |
 | **L** | Toggle natural sunlight and studio lighting while keeping the clock running at its selected rate. |
 
-For sunrise, start at the first timestamp below, press **W** and turn
-east with the right arrow. Press **P** to resume. At 60×, one simulated
-minute passes per second. The camera tracks, terrain loading and waves
-retain their own playback timing so you can explore a frozen sunset.
+Use `--utc` to select an instant and `--paused` to hold the Sun there.
+At 60×, one simulated minute passes per second. The camera, terrain loading
+and waves retain their own timing, so you can look around a frozen sunset.
 
 ```sh
 cargo run -- --utc 2026-03-19T22:47:00Z --paused
-cargo run -- --land 110.95113 19.60392 --utc 2026-03-20T10:47:00Z
+cargo run -- --land -43.164 -22.957 --utc 2026-03-20T10:47:00Z
 cargo run -- --studio
 ```
 
@@ -44,10 +43,9 @@ The model uses the [US Naval Observatory's approximate solar coordinates](https:
 and equation of time. UTC approximates UT1 with 86,400 seconds per day.
 It omits leap seconds, atmospheric refraction and solar parallax. The
 seasonal declination changes which polar regions receive sunlight.
-The [lighting plugin](src/lighting.rs) rotates the Earth-fixed unit vector
-into Wenchang east/up/south axes in double precision. A single 32-byte GPU
-buffer supplies both directions to the terrain, ocean and sky. The clock
-can change without moving the render origin or rebuilding the terrain.
+The [lighting plugin](src/lighting.rs) sends one Earth-fixed unit vector and
+the lighting mode to a shared 16-byte buffer for terrain, water and sky.
+The clock can change without moving the render origin or rebuilding terrain.
 
 ### Reproducing daylight checks
 
@@ -56,12 +54,12 @@ cargo run -- --capture-daylight
 cargo test --test daylight -- --ignored --nocapture
 ```
 
-Both commands write 20 frames to `target/daylight` with packaged terrain,
+Both commands write 20 frames to `target/daylight` with the shared terrain renderer,
 a 1280 × 800 target, 42° vertical field of view and waves held at zero.
 Each view samples March 19 at 22:47 and March 20 at 04:47, 10:47 and
 16:47 UTC in 2026. The names dawn, noon, dusk and night refer to Wenchang.
 The four timestamps are fixed for this check. Other captures default to
-studio mode for the original reference images. Pass `--utc` to freeze
+studio mode for the reference images. Pass `--utc` to freeze
 natural lighting at a chosen instant throughout a capture.
 
 | View | Camera and observations |
@@ -70,7 +68,7 @@ natural lighting at a chosen instant throughout a capture.
 | Orbit | 110.95113° E, 19.60392° N at 400 km. The illuminated sides of Hainan ridges reverse between dawn and dusk. |
 | Approach | Same site at 2 km. The bay and shoreline dim together at dusk. |
 | Landed | Same site at 1.8 m, bearing 90°, pitch −2°. The solar disk and warm water reflection appear at dawn. Sunset is behind the camera. |
-| Ascent | Preset 1 at 8 m. The shore brightens at dawn and the sky shows stars at night. |
+| Ascent | First acceptance pose at 8 m. The shore brightens at dawn and the sky shows stars at night. |
 
 The test compares broad brightness ranges across times. It does not
 validate absolute luminance. Single scattering leaves a dark band near
@@ -94,8 +92,7 @@ while loading the destination. The title shows signed coordinates, data
 source and, below 20 km, the observer's foot clearance above ground (AGL)
 and the mesh elevation. Drag, scroll or press **Esc** to interrupt. Use the
 arrow keys to look around from a fixed point. A steep slope may fill the
-initial view. **R** returns to the globe. Exit the scripted Wenchang ascent
-with **R** before selecting another landing site.
+initial view. **R** returns to the globe.
 
 The observer's feet touch the visible terrain when the eye is 1.8 m above
 the mesh along the local radius. The view uses a ray intersection with the
@@ -150,9 +147,8 @@ with GLO-90 alone.
   latitudes to bound the number of tile reads. New regions fade in over
   0.85 seconds. The wider ETOPO surface fades into the base mesh between
   300 and 600 km from the selected point. The entire layer fades in as
-  the camera descends from 650 to 400 km. The first 4 km around Wenchang
-  retain the baked coast, with a transition out to 9 km. The reference
-  ascent uses only the packaged data.
+  the camera descends from 650 to 400 km. These rules apply everywhere,
+  including along test trajectories.
 
 ### Reproducing landing checks
 
@@ -170,7 +166,7 @@ ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/landing/landing.r
 ```
 
 Captures wait for the terrain request before the first frame. Check the
-reported source. To reproduce the original globe on
+reported source. To inspect only the base mesh on
 the same trajectory, set `APSINAUT_BASE_GLOBE=1` before running a capture.
 This bypasses both the intermediate overview and streaming.
 The camera tilts from nadir to 8° below the horizon, ending at bearing 46°.
@@ -178,7 +174,7 @@ The camera tilts from nadir to 8° below the horizon, ending at bearing 46°.
 | Longitude, latitude | Source | Raster / mesh, m | Approach and touchdown |
 | --- | --- | ---: | --- |
 | −43.164, −22.957 | GLO-30 | 43.92 / 43.86 | Guanabara Bay opens into separate headlands. Water classification blends with the geometry. |
-| 86.925, 27.9881 | GLO-30 | 8720.44 / 8718.22 | Snow ridges are visible on approach. The final view faces a steep slope. |
+| 86.925, 27.9881 | GLO-30 | 8720.44 / 8716.80 | Snow ridges are visible on approach. The final view faces a steep slope. |
 | 46.36, 39.8 | GLO-90 | 1704.89 / 1708.10 | The valley remains visible at eye height in a cell without public GLO-30. |
 | 180, 66 | GLO-30 | 150.72 / 150.65 | The date line and a latitude tile boundary meet without an open edge. |
 | 0, −90 | GLO-30 | 2835.76 / 2833.74 | Interpolating between loaded meridians removed a false ice wall. Some facets remain apparent. |
@@ -190,35 +186,29 @@ clearance tolerance checks alignment with the rendered mesh only.
 
 ## Wenchang ascent
 
-Press **Space** to play or pause an 18-second camera ascent from the coast of
-Wenchang, Hainan (110.95113° E, 19.60392° N). The camera climbs eastward over
-the sea and looks back at the island in one continuous shot. Scroll to scrub
-the track or press **R** to return to the globe. This is a scripted rendering
-test, independent of flight dynamics.
+This 18-second trajectory is a GPU acceptance case. It supplies ordinary
+Earth-fixed camera poses to the same renderer, streaming code and ground
+queries as interactive navigation. No gameplay key starts the trajectory
+or jumps to this site. Fixed samples cover 8 m, 2 km, the 9–11 s turn,
+40 km, the climb at 14 s and 400 km. The camera starts at 110.95113° E,
+19.60392° N, with bearing 46° and pitch −4°.
 
-| Key and reference | Camera altitude | Downrange | Bearing / pitch / roll | Visual check |
-| --- | ---: | ---: | --- | --- |
-| [1 · Shore](tests/reference/wenchang/01-ground.png) | 8 m | 0 m | 46° / −4° / 0° | Sand, shallow water and reflections meet without gaps. |
-| [2 · Low](tests/reference/wenchang/02-low.png) | 2 km | 1.4 km | 27° / −21° / 0° | The beach remains a continuous strip between green terrain and turquoise water. |
-| [3 · High](tests/reference/wenchang/03-high.png) | 40 km | 54 km | −75° / −20° / −6° | The strait and inland ridges remain visible beneath a thin band of scattered light. |
-| [4 · Low Earth orbit](tests/reference/wenchang/04-leo.png) | 400 km | 510 km | −83° / −23° / −22° | Hainan and the Qiongzhou Strait stand out against the teal sea. Warm facets separate the ridges. |
-
-Each segment lasts six seconds. Cubic Hermite curves interpolate log altitude,
-log(1 + distance in meters) and view angles. Local axes are east, up and south
-from the sea-level starting point. The great-circle path has initial tangent
-proportional to (1, 0, 0.22). Bearing runs clockwise from transported north,
-positive pitch looks up and roll is about camera +Z. The render origin follows
-the camera in double precision. Studio captures retain directional lighting and reflections while omitting
-the solar disk. Natural lighting renders the disk through the atmosphere.
-
-The offscreen test uses the same camera and a 1280 × 800 sRGB target with
-42° vertical field of view. A graphics adapter is required.
+The ascent and daylight tests run [a fixture builder](tools/prepare_ascent.py)
+with Python 3. It downloads two pinned AWS 2021 Copernicus GLO-30 tiles
+([N19E110](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_E110_00_DEM/Copernicus_DSM_COG_10_N19_00_E110_00_DEM.tif)
+and [N19E111](https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N19_00_E111_00_DEM/Copernicus_DSM_COG_10_N19_00_E111_00_DEM.tif),
+about 39 MiB total) when absent from `target/data`. The [streaming data
+conventions](#streaming-elevation) and [Copernicus notices](assets/earth/NOTICE.md)
+apply. After SHA-256 verification the helper copies the TIFF header, coarsest
+overview and one native block per tile to a separate range cache. Offline
+rendering deliberately uses ETOPO where those blocks have no coverage.
+These inputs stay in `target` and are never included in the game assets.
 
 ```sh
-# Write four presets, a second shore view, three turn frames and the 14 s climb to target/ascent
-cargo run -- --capture-ascent
-# Capture and compare against tests/reference/wenchang
 cargo test --test ascent -- --ignored --nocapture
+# Reproduce the test outside the harness
+python3 tools/prepare_ascent.py
+APSINAUT_OFFLINE=1 APSINAUT_DEM_CACHE=target/acceptance-dem cargo run -- --capture-ascent
 ```
 
 The test removes previous captures by name and waits for each screenshot
@@ -233,7 +223,7 @@ RGBA frames. Each frame samples the track at its timestamp, independent of
 GPU speed. Keep the [terrain attribution](assets/earth/NOTICE.md) with the video.
 
 ```sh
-cargo run -- --capture-ascent-video
+APSINAUT_OFFLINE=1 APSINAUT_DEM_CACHE=target/acceptance-dem cargo run -- --capture-ascent-video
 ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/ascent/ascent.rgba \
   -vf 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p' \
   -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:v libx264 -crf 14 \
@@ -242,8 +232,7 @@ ffmpeg -f rawvideo -pix_fmt rgba -s:v 1280x800 -r 60 -i target/ascent/ascent.rgb
 
 ## Waves and shorelines
 
-Press **1** for the fixed shore camera or **W** to look around in globe
-mode. Waves continue while the camera is stationary. The shared
+Waves continue while the camera is stationary. The
 [ocean shader](assets/shaders/ocean.wesl) samples crossing sine waves on
 triangles spaced 0.5, 2 and 8 m apart. Each triangle has one slope for
 sky reflections and sun glints. The finer layers fade first as the camera
@@ -251,12 +240,11 @@ pulls back. Globe mode blends three planar projections and wraps the
 camera origin every 4096 m in double precision to keep the pattern
 anchored to Earth. The shader leaves the mesh and contact height unchanged.
 
-At Wenchang, the signed WorldCover distance guides broken crests toward
-the beach. A six-second wash advances over the sand and leaves a darker
-wet strip as it recedes. The timing, shallow colors and extent of the
-wash are illustrative. Elsewhere, streamed terrain has only a water
-fraction inferred from elevation. Foam follows that transition, so its
-width depends on mesh resolution and errors in the water mask.
+All shorelines use the same interpolated water fraction. Foam and broken
+crests follow that transition. A procedural sand band fades with elevation
+and range. Its width and placement depend on the resolution and accuracy
+of the elevation mask. This is illustrative shading, not observed beach
+composition or a tidal model.
 The design draws on [José Villegas’s flat-shaded waves](https://jose-villegas.github.io/post/low_poly_water/)
 and [Cyanilux’s shoreline breakdown](https://www.cyanilux.com/tutorials/shoreline-shader-breakdown/).
 
@@ -266,13 +254,6 @@ writes 8 s at 60 fps to `target/ascent/shore.rgba` (1.83 GiB). Use the
 `shore.mp4`. Video time follows the frame index. The ascent test compares
 `01-ground` and `01-swash` at 0 and 2 s with the camera held still. It
 checks for motion on the sea and shore and a stable inland view.
-
-Using the landing camera above Wenchang (110.95113° E, 19.60392° N),
-the 400 km view retained the island outline. At 500 m the shallows
-followed the bay. At 30 m and 1.8 m the foam met the beach without
-visible gaps. The 30 m Guanabara Bay view showed a narrower foam band
-against rock. No opening was visible at the Bering Strait date line or
-the poles in the globe captures.
 
 ## Atmospheric scattering
 
@@ -292,15 +273,9 @@ The model omits multiple scattering, refraction and weather. Exposure,
 surface fill light and star visibility are artistic choices. Natural light
 uses the same solar direction for scattering, direct light and ocean
 glints. The sky fill and star visibility follow solar elevation. In studio
-mode the ascent uses a fixed launch-frame direction and the globe's light
-follows the camera to keep the selected region illuminated.
+mode the light follows the camera to keep the selected region illuminated.
 
-The runtime integrates 24 view intervals and 8 solar intervals. For a
-convergence check, increase both loop limits and their spacing divisors to
-96 and 32, capture the four views, then restore the runtime settings. On
-the reference system the mean absolute differences in 8-bit sRGB were 0.33,
-0.23, 0.19 and 0.07 levels in ascent order. This checks numerical sampling
-of the chosen model, independent of the artistic direction.
+The runtime integrates 24 view intervals and 8 solar intervals.
 
 ## Terrain sources
 
@@ -332,20 +307,12 @@ uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_eart
 cargo test
 ```
 
-The global baker reads the checked-in Wenchang mesh. When rebuilding
-everything, download the three global inputs first, run the
-[Wenchang commands](#wenchang-patch), then run `tools/build_earth.py` last.
-Rebuild the globe whenever `wenchang.bin` changes because its vertex and
-face numbers form the start of the combined index space.
-
 The script checks input hashes and rejects missing or out-of-range samples.
 It subtracts lake polygons, simplifies outlines at 0.1°, and adds coastlines
 and the highest cells of rugged 1° blocks to a jittered Fibonacci sphere
 (seed 42). It removes the artificial polygon closure along the date line
-inside Antarctica. The Wenchang inset replaces the surrounding cap. A 3D
-convex hull connects the rest of the sphere to the inset's 87 boundary
-vertices. The gap in sampling out to 3,390 km in the tangent plane leaves
-room for the rim edges. Every edge must have two incident faces.
+inside Antarctica. A single convex hull joins all global samples. Every
+edge must have two incident faces. The build has no regional input meshes.
 
 The same baker writes `overview.zlib` for the intermediate scale and offline
 fallback. The 5,400 × 2,700 array stores north-first 4 arc-minute cells.
@@ -355,17 +322,16 @@ with negative means set to zero. The runtime decompresses the array once,
 squares the codes and divides by eight before bilinear interpolation.
 This layer smooths peaks and may omit narrow islands and low coastal land.
 
-Outside the inset, triangle centers determine land or water. Vertex heights
+Triangle centers determine land or water. Vertex heights
 use nearest ETOPO cells rounded to meters. Shorelines, water and negative
 elevations are set to zero. Water color reflects depth. Land colors, snow
 cover and dry regions are procedural. Small islands and narrow straits can
-be lost. The density of measured detail is highest around Wenchang. The
-global mesh can show a single large plane when viewed from close up.
+be lost. Near the surface, the streamed DEM refines the coarse outlines.
 
 ### Continuous global level of detail
 
-The [baker](tools/build_lod.py) starts with 139,834 vertices and 279,664
-triangles on a single closed sphere. It records 137,371 reversible edge
+The [baker](tools/build_lod.py) starts with 115,705 vertices and 231,406
+triangles on a single closed sphere. It records 113,237 reversible edge
 collapses. Each round picks nonadjacent vertices, rejects inverted or
 narrow replacement triangles and only moves coast vertices along the
 shore. A collapse removes the pair of incident faces. Every other face
@@ -373,12 +339,9 @@ keeps its color and uses the surviving vertex.
 
 The [runtime](src/earth/lod.rs) uses camera distance to each source vertex,
 vertical field of view and viewport height. The edge-length target is 32
-pixels inland or at sea and 4 pixels along the coast. Within 20 km of
-Wenchang the targets tighten to 6 and 0.7 pixels, easing back to the
-global values by 90 km. Inland elevation differences also have a 0.4 pixel
-budget. These are projected size estimates, not bounds on the difference
-from the original rasters. The oblique ascent uses 2.5 times the focal
-length for selection to retain distant ridge silhouettes.
+pixels inland or at sea and 4 pixels along the coast. Inland elevation
+differences have a 0.4 pixel budget. These estimates apply at every
+longitude and latitude and to every camera path.
 
 Each operation stores an error scale in meters. Multiply it by the focal
 length in pixels (at least 600) to obtain the distance at which the vertex
@@ -387,23 +350,32 @@ that distance. The baker raises the next operation's scale at each affected
 neighbor to at least `1.2 * scale + edge_length / 600`. By the triangle
 inequality, the first move then finishes before another corner of the
 same face can move. One index map resolves the whole fan, including the
-inset boundary, date line and polar regions. Reversing the camera path
-retraces the same surface.
+date line and polar regions. Reversing the camera path retraces the same surface.
 
-Both cameras subtract their render origin in double precision before
-converting vertices to f32. The globe uses Earth-fixed axes and one
-radius per render unit. The ascent uses Wenchang east/up/south meters.
-On the fixed ascent path the horizon remains inside the inset so the
-renderer can omit the outer shell. The hierarchy resides in memory and
-the CPU rebuilds the active mesh when the eye or projected scale changes.
+[Patch ownership](src/earth/lod/patches.rs) uses Cartesian bins of width
+750 km. Above the streaming threshold the renderer groups faces into
+2,500 km bins to reduce draw calls. The face IDs, collapse decisions
+and shared edge samples are independent of partition size. Bounds include
+possible collapse survivors and a margin for terrain displacement.
+Horizon and view-cone rejection leave the contact patch available even
+when the observer looks away from the ground.
 
-`globe.bin` is little-endian. The `LOD1` header contains four u32 counts
-(inset vertices, inset faces, additional vertices and operations) and two
-f32 values (minimum focal length and distance multiplier). Additional
-vertices store longitude and latitude in radians as f32 and elevation in
-meters as i16. All faces have three u8 color channels and a u8 water flag.
-Outer triangles follow as three u32 indices each. Each collapse stores
-two u32 vertex indices and one f32 error scale in meters.
+Every visible patch retains its mesh while its surviving triangles,
+positions, morphs, active detail parameters and DEM revision are unchanged.
+The CPU still selects global collapses on a moving frame. Only changed
+patches undergo vertex expansion and upload. All patches share an
+Earth-fixed render origin. The CPU subtracts that origin from vertices in
+f64 and computes its offset from the observer in f64 before narrowing to
+Bevy's f32 uniforms. A vertical zoom can move the eye without re-uploading
+unchanged terrain. A lateral rebase updates all visible patches together.
+One render unit is one Earth radius. Simulation coordinates stay unchanged.
+
+`globe.bin` is little-endian. The `LOD2` header contains two u32 counts
+(vertices and operations) and two f32 values (minimum focal length and
+distance multiplier). Each vertex stores f32 longitude and latitude in
+radians and i16 height in meters. The 2N − 4 face records store RGB and
+a water flag as four bytes, followed by triples of u32 vertex indices.
+Each collapse stores two u32 vertex indices and one f32 error scale in meters.
 
 ### Terrain relief
 
@@ -416,159 +388,10 @@ clearance above the underlying fine triangle over the same zoom interval.
 Baked elevations and physical coordinates remain unchanged.
 
 The globe computes the elevation gradient once per active triangle to
-avoid precision loss in near-ground pixel derivatives. The ascent derives
-it in the [orbital lighting shader](assets/shaders/hillshade.wesl). Warm side lighting and cool
-shadows emphasize its orientation. The mesh builder estimates valley
-occlusion from the mean signed slope to neighboring vertices and stores one
-value per triangle. This local approximation omits long cast shadows.
-Lighting leaves the geometry and silhouette intact.
-
-In natural light, regional and orbital relief follow the Sun. The orbital
-shader tapers the contrast for small projected faces and low terrain.
-Its lighting fades in with the [orbital palette](#multiscale-shading-during-ascent).
-In studio mode the ascent keeps a fixed side light in the launch frame.
-The globe's orbital shading follows the studio light and fades with distance.
-
-### Wenchang patch
-
-See the [terrain credits and redistribution notices](assets/earth/NOTICE.md).
-The ascent mesh uses the ETOPO file above and four additional GeoTIFFs
-(about 86 MB). Both regional products use WGS 84 geographic coordinates
-with north first, positive east longitude and positive north latitude.
-
-- [Copernicus DEM GLO-30, AWS 2021 release](https://registry.opendata.aws/copernicus-dem/).
-  Tiles N19E110 and N19E111 provide 1 arc-second grid points (about 30 m)
-  in meters above EGM2008. The surface can include trees and structures.
-- [ESA WorldCover 2021 v200](https://esa-worldcover.org/en/data-access).
-  Tiles N18E108 and N18E111 classify 1/12000° cells (about 10 m). The
-  classes have no elevation datum. Water classification approximates the
-  shoreline and cannot resolve tides.
-
-After downloading ETOPO, run the following commands. The
-[baker](tools/build_wenchang.py) contains exact tile URLs and SHA-256
-digests. Omit `--download` for an offline rebuild with cached inputs.
-
-```sh
-uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_wenchang.py --download
-uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_facets.py
-uv run --python 3.12 --with-requirements tools/requirements.txt tools/build_earth.py
-```
-
-The baker joins the rasters across 111° E before filtering and rejects
-missing samples. It retains the ocean-connected component of permanent
-water (class 80), computes a signed distance in meters and smooths tree
-and mangrove coverage (10 and 95) for land colors. It bilinearly samples
-these fields and the surface model. The original camera position fell
-offshore in this mask, so the new start is about 470 m farther north.
-
-Surface heights taper to zero within 32 m of the coast. An estimated 6.5%
-beach grade capped at 2.4 m fills low shoreline samples. The sea stays at
-zero and uses ETOPO depth for color. The local data blend into ETOPO
-between 9 and 15 km from the start. Sand, foam and lighting are illustrative.
-
-The source samples follow jittered rings (seed 101) with nominal spacing
-that grows continuously from 24 m to 64 km. Extra 12 m samples taper off
-within 40 m of the shore and 4.2 km of the start. The baker simplifies
-the mesh once and then cuts the coast. Both sides of the shore reuse each
-edge intersection. This mesh supplies the finest level of the global hierarchy.
-As faces shrink on screen, their normal and tint variations fade.
-For distant shading the baker averages elevations by
-projected area in larger triangular regions (1.8 km spacing, seed 102),
-separating land and water. These colors provide the underlying surface
-outside the multiscale shading field.
-
-The little-endian file starts with a u32 vertex count. Each vertex stores
-four f32 values for east, up, south in meters and a signed shore field
-(positive inland, clipped locally to −1500…200 m, elevation proxy farther
-out). Each face stores three u16 indices, three u8 color channels and an
-i16 regional elevation in meters or −1 for water. This regional value
-controls shading. The [relief curve](#terrain-relief) uses each vertex's
-distance from Earth's center. The visible patch avoids the date line and poles.
-
-At 8 m the beach turns toward a distant ridge. At 2 km the headland and
-bay resolve into distinct facets. The inlet remains visible at 40 km and
-the local detail recedes into Hainan at 400 km. The 500 m launch disk
-has about 2.33 times the face density of the 500–1500 m annulus, down
-from 16.6. Tests limit this ratio to three, check the shoreline bend and
-peak relief, and verify winding and shared edges across the visible disk.
-
-### Feature-driven simplification
-
-The [simplifier](tools/terrain_simplify.py) starts with a Delaunay
-triangulation in launch-frame east/north meters. It keeps the outer hull,
-strict local summits at or above 4 m, and all faces crossing the shore or
-with a vertex within 1.5 km of launch. It also preserves both faces of a
-ridge or valley when the grades perpendicular to their shared edge have
-the same sign going into each face and both exceed 0.3% and 4 m per edge
-length in magnitude. This ignores tilt along the ridge.
-
-After retriangulation the baker tests every omitted sample against its
-new face. At horizontal distance `r` in meters, the local up error including
-Earth curvature is limited to `clamp(0.0004 r, 1, 40)` meters. Depth for
-water color saturates at 1,180 m and allows 5 m or 25% error, whichever
-is larger. The barycentric weighted RMS distance to the corners is capped
-at `min(50 + 0.06 r, 52000)` meters to limit spacing over flat areas.
-Each pass restores the worst violations per face and tries to repair
-angles below 20° with the source sample nearest the circumcenter. Outside
-the launch area, shoreline quads use the diagonal with the better minimum
-angle. Exact shoreline cuts can still produce thin faces.
-
-The baked mesh went from 92,305 to 67,113 triangles. All 3,933 shore
-segments and 14,378 faces touching the launch disk matched the original
-at vertex precision. At omitted sample locations the largest absolute
-up error was 4.53 m within 15 km and 39.50 m overall, over water 424 km
-away. These figures measure changes to the sampled surface before visual
-height exaggeration. They do not bound errors between samples or measure
-accuracy against surveyed terrain.
-
-### Multiscale shading during ascent
-
-The [shading baker](tools/build_facets.py) builds a separate tree of triangles
-in launch-frame east/south meters. It recursively bisects the longest edge
-near its midpoint (seed 103). Seven samples of the same terrain inputs per
-node give separate land and water averages and a least-squares land slope.
-The 67,113 source triangles in `wenchang.bin` supply the surface, shore
-and silhouette at maximum detail. The shading tree never displaces a vertex.
-The globe material also uses this shading near Wenchang and fades it out
-with distance before the edge of the measured inset.
-
-Each node in `wenchang-facets.bin` contains eight little-endian f32 values.
-The first three encode a line equation whose normal length stores the mean
-of the triangle's minimum altitude and square root of twice its area. The
-fourth points at two consecutive children, or zero for a leaf. The last
-four store land elevation (m), east and south grades, and water depth (m).
-
-The [facet shader](assets/shaders/facets.wesl) passes a smoothly varying
-share of each node's lighting to its children. A one-pixel coverage estimate
-softens a crossing edge. At a reference viewport height of 800 px, the
-globe targets 53 px for water, 37 px for lowlands and 16 px for uplands.
-The ascent halves these widths to bring the regional triangles closer in
-size to the visible mesh facets. The field fades in over 45–640 m altitude
-and 350–3,100 m view range and fades out 185–330 km from the launch site.
-
-The [ascent shader](assets/shaders/ascent.wesl) estimates meters per pixel
-as range divided by focal length in pixels and the square root of the
-absolute view cosine, clamped to at least 0.055 before taking the root.
-It uses the sphere normal so neighboring slopes agree on the scale.
-Between 32 and 512 m per pixel a single smoothstep in log space brings
-in mesh lighting, elevation colors and water depth together. Distant
-ridges resolve first while nearby bays retain the finer regional shading.
-The warm coastal tint tapers to zero at 23 m elevation.
-
-The 60 fps review used the fixed track above. At [9 s](tests/reference/wenchang/turn-09.png)
-the coastal plain and sea resolve into larger facets. At [10 s](tests/reference/wenchang/turn-10.png)
-the inlet remains legible. At [11 s](tests/reference/wenchang/turn-11.png)
-the inland ridges bring back stronger contrast. At [14 s](tests/reference/wenchang/climb-14.png)
-the western slopes and shallow water around the strait remain distinct
-as the island recedes. The fixed Wenchang landing with packaged terrain
-showed a continuous shoreline at 40 km, 2 km and 1.8 m. The globe checks
-showed no openings at the date line, inset boundary or poles.
-
-In the offline simplification review, before enabling runtime
-LOD, the mean absolute RGB channel
-difference was 0.083 on a 0–255 scale and 0.006 from 9 to 11 s. The
-largest frame mean was 0.345 at 4.13 s, mainly in distant land and sea
-colors. No change to the camera or shading tree was needed.
+avoid precision loss in near-ground pixel derivatives. The
+[hillshade shader](assets/shaders/hillshade.wesl) adds warm side light
+and cool shadows. A per-vertex mean signed neighbor grade estimates
+shelter. This approximation omits long cast shadows.
 
 ## Verification
 
@@ -583,7 +406,7 @@ Run the synthetic terrain tests without downloading any rasters.
 uv run --python 3.12 --with-requirements tools/requirements.txt python -m unittest discover -s tools
 ```
 
-The original globe captures use only packaged terrain. They use a
+Globe captures use the interactive terrain cache by default. They use a
 1280 × 800 sRGB target and 42° vertical field of view. The orbit camera points at Earth's center with north up. The
 low approach tilts toward the northeast. Raw RGBA video uses 60 fps.
 The [encoding settings above](#wenchang-ascent) apply to each file.
@@ -605,15 +428,31 @@ Keep the [terrain credits](assets/earth/NOTICE.md) with all renderings.
 | Africa and Americas | 23 E, 19 N and 84 W, 19 N | 14,800 km | Mediterranean, Great Lakes and Central America remain legible. |
 | Pacific and Bering Strait | 180 E, 17 N and 180 E, 66 N | 5,100 and 400 km | No visible date-line opening. |
 | Polar regions | 0 E, 89 N and 90 W, 89 S | 1,500 km | No polar hole. Removing map closure vertices eliminated a dark line across Antarctica. |
-| Inset boundary | 81 E, 12 N | 900 km | The two sampling patterns meet without an open edge. |
-| Himalaya | 83 E, 29 N | 4,200 km, 400 km and 8 m | The plateau and ridges resolve on approach. Individual faces are very broad at ground level. |
-| Wenchang | 110.95113 E, 19.60392 N | 8 m, 2 km and 40 km | Sand and shallow water remain continuous as the camera tilts down. |
-| Hainan | 110.95 E, 19.6 N | 400 km | The island and strait remain distinct. Fine shading is still denser around Wenchang. |
+| Rio de Janeiro | 43.164 W, 22.957 S | 400 km to 1.8 m | The bay, headlands and near slope remain connected. |
+| Hainan acceptance path | 110.95113 E, 19.60392 N | 8 m to 400 km | Foam moves along the estimated coast. A missing native tile can leave the 8 m view on a flat inland face. |
 
-On the 12 s track the previous global mesh switched from 101,218 to
-20,300 faces at 6.95 s. The current selection changed from 37,010 to
-36,868 faces at that step. The maximum change anywhere on the track
-was 218 faces per frame. Mean absolute RGB change between the two raw
-frames at 6.95 s fell from 9.75 to 3.52 levels on a 0–255 scale.
-This includes camera motion and lighting. It does not measure frame rate.
-The observer uses the terrain for ground contact. Vehicle landing dynamics remain unimplemented.
+The tests also compare bit-identical boundary vertices on the GPU mesh
+across zooms at the date line, equator and both poles, including both
+sides of the 650 km batching transition. Landing tests measure radial
+clearance using the uploaded vertex values and camera offset.
+
+### Interactive zoom check
+
+A development build on an Apple M4 used a 1280 × 800 viewport and a 42°
+vertical field of view. After loading the terrain at 23° E, 19° N, a
+temporary probe fed pixel scroll deltas to the free camera to follow
+`8 * (14_000_000 / 8)^(t / 7)` meters over seven real seconds. Both clock
+rates started at 2026-03-20 07:00 UTC. Measurements use wall time between
+updates. They exclude startup, downloads and screenshot readback.
+
+| Simulated rate | Before, mean FPS | After, mean FPS | After, p95 frame interval |
+| --- | ---: | ---: | ---: |
+| 1× | 11.1 | 60.0 | 17.4 ms |
+| 3600× | 11.1 | 60.0 | 17.3 ms |
+
+Below 2 km at 3600× the median number of vertices submitted for upload
+fell from 557,958 to 6,342. The same free-camera zoom at the coastal
+acceptance site reached 60.0 FPS at both rates with a 17.4 ms p95 frame
+interval. The cost of rebuilding patches depends on the visible surface.
+These short runs measure throughput on this machine, with the presentation
+rate capped near 60 Hz.

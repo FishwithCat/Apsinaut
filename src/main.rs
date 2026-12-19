@@ -1,4 +1,3 @@
-mod ascent;
 mod capture;
 mod celestial;
 mod earth;
@@ -84,13 +83,7 @@ fn main() -> AppExit {
             interactive: capture.is_none(),
         })
         .add_plugins(lighting::LightingPlugin);
-    app.add_plugins((
-        earth::EarthPlugin,
-        view::ViewPlugin,
-        ascent::AscentPlugin {
-            capture: capture.is_some(),
-        },
-    ));
+    app.add_plugins((earth::EarthPlugin, view::ViewPlugin));
     if let Some(mode) = capture {
         app.add_plugins(mode);
     } else {

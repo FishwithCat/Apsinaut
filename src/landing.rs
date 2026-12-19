@@ -1,7 +1,6 @@
 //! Vertical visual approach above a chosen subpoint. This moves the observer,
 //! independently of orbital dynamics. All heights are in meters.
 use crate::{
-    ascent::Track,
     earth::{RADIUS_M, dem::Stream},
     view::{Orbit, navigate},
 };
@@ -99,33 +98,22 @@ fn drive(
     mut approach: ResMut<Approach>,
     mut orbit: ResMut<Orbit>,
     time: Res<Time>,
-    track: Res<Track>,
     stream: Res<Stream>,
     input: Controls,
 ) {
-    if !track.active() {
-        let axis = |a, b| i32::from(input.keys.pressed(a)) - i32::from(input.keys.pressed(b));
-        let yaw = axis(KeyCode::ArrowRight, KeyCode::ArrowLeft);
-        let pitch = axis(KeyCode::ArrowUp, KeyCode::ArrowDown);
-        if yaw != 0 || pitch != 0 {
-            let step = time.delta_secs() * 70_f32.to_radians();
-            orbit.heading += yaw as f32 * step;
-            orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., 150_f32.to_radians());
-            *approach = Approach::Idle;
-            return;
-        }
+    let axis = |a, b| i32::from(input.keys.pressed(a)) - i32::from(input.keys.pressed(b));
+    let yaw = axis(KeyCode::ArrowRight, KeyCode::ArrowLeft);
+    let pitch = axis(KeyCode::ArrowUp, KeyCode::ArrowDown);
+    if yaw != 0 || pitch != 0 {
+        let step = time.delta_secs() * 70_f32.to_radians();
+        orbit.heading += yaw as f32 * step;
+        orbit.tilt = (orbit.tilt + pitch as f32 * step).clamp(0., 150_f32.to_radians());
+        *approach = Approach::Idle;
+        return;
     }
-    if track.active()
-        || input.keys.any_just_pressed([
-            KeyCode::KeyR,
-            KeyCode::KeyW,
-            KeyCode::Escape,
-            KeyCode::Space,
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-        ])
+    if input
+        .keys
+        .any_just_pressed([KeyCode::KeyR, KeyCode::Escape])
         || input.scroll.delta.y != 0.
         || (input.mouse.pressed(MouseButton::Left) && input.motion.delta != Vec2::ZERO)
     {
@@ -172,36 +160,31 @@ fn title(
     sun: Res<crate::celestial::SunState>,
     mut window: Single<&mut Window>,
     orbit: Res<Orbit>,
-    track: Res<Track>,
     stream: Res<Stream>,
     approach: Res<Approach>,
 ) {
-    let text = if track.active() {
-        "Apsinaut · Wenchang".to_owned()
+    let dest = Destination::from_direction(orbit.eye_m());
+    let mode = if !matches!(*approach, Approach::Idle) {
+        "Descending"
+    } else if orbit.altitude_m <= EYE_M {
+        "Landed"
     } else {
-        let dest = Destination::from_direction(orbit.eye_m());
-        let mode = if !matches!(*approach, Approach::Idle) {
-            "Descending"
-        } else if orbit.altitude_m <= EYE_M {
-            "Landed"
-        } else {
-            "Earth"
-        };
-        let status = stream.status(orbit.eye_m().normalize() * RADIUS_M);
-        let clearance = if orbit.altitude_m > 20000. {
-            format!("{:.1} km", orbit.altitude_m / 1000.)
-        } else {
-            format!(
-                "{:.1} m AGL · ground {:.0} m",
-                orbit.altitude_m - EYE_M,
-                stream.ground_m
-            )
-        };
+        "Earth"
+    };
+    let status = stream.status(orbit.subpoint_m());
+    let clearance = if orbit.altitude_m > 20000. {
+        format!("{:.1} km", orbit.altitude_m / 1000.)
+    } else {
         format!(
-            "Apsinaut · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
-            dest.lon, dest.lat
+            "{:.1} m AGL · ground {:.0} m",
+            orbit.altitude_m - EYE_M,
+            stream.ground_m
         )
     };
+    let text = format!(
+        "Apsinaut · {mode} · {:+.5}°, {:+.5}° · {clearance} · {status}",
+        dest.lon, dest.lat
+    );
     let text = format!("{text} · {}", clock.label(&sun));
     if window.title != text {
         window.title = text;
@@ -238,7 +221,6 @@ mod tests {
         })
         .init_resource::<Time>()
         .init_resource::<Orbit>()
-        .init_resource::<Track>()
         .init_resource::<Stream>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
@@ -260,6 +242,12 @@ mod tests {
             app.world().resource::<Orbit>().altitude_m,
             target.at(0.).altitude_m
         );
+        // Former demo bindings must never redirect or cancel a landing.
+        for key in [KeyCode::Space, KeyCode::Digit1, KeyCode::KeyW] {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+        }
         app.world_mut().resource_mut::<Stream>().waiting = false;
         app.update();
         let orbit = app.world().resource::<Orbit>();

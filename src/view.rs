@@ -9,9 +9,6 @@ use bevy::{
 
 use crate::earth::{RADIUS_M, position_m, render_position};
 
-#[derive(Component)]
-pub struct GlobeLayer;
-
 /// Globe coordinates use one Earth radius per render unit.
 pub const NEAR: f32 = (0.05 / RADIUS_M) as f32;
 
@@ -47,6 +44,8 @@ pub struct Orbit {
     pub altitude_m: f64,
     pub heading: f32,
     pub tilt: f32,
+    /// Optional Earth-fixed camera orientation for prescribed camera paths.
+    pub orientation: Option<Quat>,
 }
 
 impl Default for Orbit {
@@ -57,6 +56,7 @@ impl Default for Orbit {
             altitude_m: 14_800_000.0,
             heading: 46_f32.to_radians(),
             tilt: 82_f32.to_radians(),
+            orientation: None,
         }
     }
 }
@@ -75,8 +75,15 @@ impl Orbit {
         position_m(self.lon, self.lat, self.altitude_m)
     }
 
+    pub fn subpoint_m(&self) -> bevy::math::DVec3 {
+        position_m(self.lon, self.lat, 0.)
+    }
+
     fn transform(&self) -> Transform {
         let eye = render_position(self.eye_m());
+        if let Some(rotation) = self.orientation {
+            return Transform::from_translation(eye).with_rotation(rotation);
+        }
         // The local north vector stays defined at both poles.
         let north = Vec3::new(
             (-self.lon.sin() * self.lat.sin()) as f32,
@@ -119,7 +126,6 @@ fn setup(
         .with_inverted_winding()
         .unwrap();
     commands.spawn((
-        GlobeLayer,
         Mesh3d(meshes.add(sky)),
         MeshMaterial3d(materials.add(Space {
             lighting: lighting.0.clone(),
@@ -128,7 +134,6 @@ fn setup(
 }
 
 pub fn navigate(
-    track: Res<crate::ascent::Track>,
     mut orbit: ResMut<Orbit>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -136,9 +141,6 @@ pub fn navigate(
     scroll: Res<AccumulatedMouseScroll>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    if track.active() {
-        return;
-    }
     if mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
         let speed = 0.001 * orbit.altitude_m / RADIUS_M;
         orbit.lon -= motion.delta.x as f64 * speed;
@@ -152,9 +154,6 @@ pub fn navigate(
         };
         let zoom = (-rate * scroll.delta.y as f64).exp();
         orbit.altitude_m = (orbit.altitude_m * zoom).clamp(crate::landing::EYE_M, 40_000_000.0);
-    }
-    if keys.just_pressed(KeyCode::KeyW) {
-        *orbit = Orbit::from_degrees(110.95113, 19.60392, 8.);
     }
     if keys.just_pressed(KeyCode::KeyR) {
         *orbit = Orbit::default();
@@ -171,8 +170,7 @@ mod tests {
     #[test]
     fn drag_zoom_and_reset_without_a_renderer() {
         let mut app = App::new();
-        app.init_resource::<crate::ascent::Track>()
-            .init_resource::<Orbit>()
+        app.init_resource::<Orbit>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<AccumulatedMouseMotion>()

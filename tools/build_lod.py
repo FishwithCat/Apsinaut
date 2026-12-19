@@ -12,7 +12,7 @@ def norm(v):
     return np.sqrt(np.einsum("ij,ij->i", v, v))
 
 
-def hierarchy(points, heights, faces, land, local_weight, stop_faces=5000):
+def hierarchy(points, heights, faces, land, stop_faces=5000):
     """Return (removed vertex, survivor, scale in meters) in collapse order."""
     n = len(points)
     minimum = np.zeros(n)
@@ -27,12 +27,8 @@ def hierarchy(points, heights, faces, land, local_weight, stop_faces=5000):
         ).astype(bool)
         length = norm(points[a] - points[b])
         # Order contractions by projected edge length, relief and coast error.
-        # Give the launch site's measured topography a tighter pixel budget.
-        local = local_weight[a]
-        error = np.maximum(
-            length / (32.0 - 26.0 * local), np.abs(heights[a] - heights[b]) / 0.40
-        )
-        error = np.where(coast[a], length / (4.0 - 3.3 * local), error)
+        error = np.maximum(length / 32.0, np.abs(heights[a] - heights[b]) / 0.40)
+        error = np.where(coast[a], length / 4.0, error)
         # Only contract a shoreline along its own boundary, never across
         # an inlet. Two consecutive dry triangles share an interior edge.
         both = coast[a] & coast[b]

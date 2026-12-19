@@ -1,7 +1,7 @@
 # Earth terrain credits
 
 Keep these notices with distributions of the adapted terrain and
-its renderings. The [rebuild instructions](../../README.md#wenchang-patch)
+its renderings. The [rebuild instructions](../../README.md#terrain-sources)
 describe the resampling, classification and terrain edits.
 
 ## Copernicus DEM GLO-30
@@ -23,13 +23,10 @@ distribution and required credits.
 
 > The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-90.
 
-## ESA WorldCover
+## Natural Earth
 
-Zanaga et al. (2022), [ESA WorldCover 10 m 2021 v200](https://doi.org/10.5281/zenodo.7254221).
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) permits adaptation
-and redistribution with credit, a licence link and a description of changes.
-
-> © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium
+Made with [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/).
+The global mesh uses public domain 1:110 million land and lake outlines.
 
 ## NOAA ETOPO
 

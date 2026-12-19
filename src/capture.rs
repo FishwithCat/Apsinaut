@@ -1,9 +1,8 @@
 use std::{fs::File, io::Write};
 
 use crate::{
-    ascent::Track,
     celestial::{SimulationClock, sample_sun},
-    earth::{dem::Stream, stream_detail},
+    earth::{RADIUS_M, dem::Stream, stream_detail},
     landing::{DURATION, Destination, EYE_M},
     view::Orbit,
 };
@@ -57,7 +56,7 @@ impl Capture {
         }
     }
 
-    fn set_frame(self, index: usize, track: &mut Track, orbit: &mut Orbit) {
+    fn set_frame(self, index: usize, orbit: &mut Orbit) {
         match self {
             Self::Daylight => {
                 let view = index / TIMES.len();
@@ -69,16 +68,16 @@ impl Capture {
                         orbit.heading = 90_f32.to_radians();
                         orbit.tilt = 88_f32.to_radians();
                     }
-                    _ => track.seek(0.),
+                    _ => *orbit = ascent(0.),
                 }
             }
             Self::Landing(target) => *orbit = target.view(LANDING[index].1),
             Self::LandingVideo(target) => {
                 *orbit = target.at(DURATION * index as f64 / (self.frames() - 1) as f64)
             }
-            Self::Ascent => track.seek(SHOTS[index].1),
-            Self::ShoreVideo => track.seek(0.),
-            Self::AscentVideo => track.seek(index as f64 / FPS as f64),
+            Self::Ascent => *orbit = ascent(SHOTS[index].1),
+            Self::ShoreVideo => *orbit = ascent(0.),
+            Self::AscentVideo => *orbit = ascent(index as f64 / FPS as f64),
             Self::Globe => {
                 let (_, lon, lat, h) = GLOBE_SHOTS[index];
                 *orbit = Orbit::from_degrees(lon, lat, h);
@@ -194,7 +193,6 @@ struct Sequence {
 fn prepare(
     mut target: Single<&mut RenderTarget, With<Camera3d>>,
     mut images: ResMut<Assets<Image>>,
-    mut track: ResMut<Track>,
     mut orbit: ResMut<Orbit>,
     mut sequence: ResMut<Sequence>,
 ) {
@@ -211,7 +209,7 @@ fn prepare(
     };
     std::fs::create_dir_all(directory).unwrap();
     sequence.video = video.map(|name| File::create(format!("{directory}/{name}.rgba")).unwrap());
-    sequence.mode.set_frame(0, &mut track, &mut orbit);
+    sequence.mode.set_frame(0, &mut orbit);
     let mut image = Image::new_target_texture(1280, 800, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     **target = RenderTarget::Image(images.add(image).into());
@@ -224,11 +222,7 @@ fn capture(
     mut exit: MessageWriter<AppExit>,
     stream: Res<Stream>,
 ) {
-    if matches!(
-        sequence.mode,
-        Capture::Landing(_) | Capture::LandingVideo(_)
-    ) && !stream.ready()
-    {
+    if !stream.ready() {
         return;
     }
     if let Capture::Landing(dest) | Capture::LandingVideo(dest) = sequence.mode
@@ -255,7 +249,6 @@ fn capture(
 fn saved(
     shot: On<ScreenshotCaptured>,
     mut sequence: ResMut<Sequence>,
-    mut track: ResMut<Track>,
     mut orbit: ResMut<Orbit>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -289,10 +282,85 @@ fn saved(
     if sequence.index < sequence.mode.frames() {
         sequence.frames = 0;
         sequence.pending = false;
-        sequence
-            .mode
-            .set_frame(sequence.index, &mut track, &mut orbit);
+        sequence.mode.set_frame(sequence.index, &mut orbit);
     } else {
         exit.write(AppExit::Success);
+    }
+}
+
+// Test trajectory only. The same camera, terrain and lighting systems render
+// every sample. Bearings are clockwise from north and distances are in meters.
+fn ascent(seconds: f64) -> Orbit {
+    use bevy::math::{DMat3, DVec3};
+    let phase = seconds / 6.;
+    let i = (phase as usize).min(2);
+    let t = phase - i as f64;
+    // Cubic Hermite interpolation keeps the camera moving through each
+    // checkpoint with matching velocities and eases into the endpoints.
+    let curve = |values: [f64; 4], slopes: [f64; 4]| {
+        let u = 1. - t;
+        values[i]
+            + (values[i + 1] - values[i]) * t * t * (3. - 2. * t)
+            + u * t * (u * slopes[i] - t * slopes[i + 1])
+    };
+    let altitude_m = curve(
+        [8_f64, 2_000., 40_000., 400_000.].map(f64::ln),
+        [0., 4., 2.65, 0.],
+    )
+    .exp();
+    // Use a short initial vertical climb before heading east over the sea.
+    let range_m = curve(
+        [0_f64, 1400., 54_000., 510_000.].map(f64::ln_1p),
+        [0., 4.8, 2.7, 0.],
+    )
+    .exp_m1();
+    let downrange = range_m / RADIUS_M;
+    let course = DVec3::new(1., 0., 0.22).normalize();
+    let up = DVec3::Y * downrange.cos() + course * downrange.sin();
+
+    let lon = 110.95113_f64.to_radians();
+    let radial = crate::earth::position_m(lon, 19.60392_f64.to_radians(), 0.) / RADIUS_M;
+    let east = DVec3::new(lon.cos(), 0., -lon.sin());
+    let frame = DMat3::from_cols(east, radial, east.cross(radial));
+    let direction = frame * up;
+    let mut orbit = Orbit::from_degrees(
+        direction.x.atan2(direction.z).to_degrees(),
+        direction.y.asin().to_degrees(),
+        altitude_m,
+    );
+    let local = Quat::from_rotation_arc(Vec3::Y, up.as_vec3());
+    let bearing = curve([46., 27., -75., -83.], [0.; 4]).to_radians();
+    let pitch = curve([-4., -21., -20., -23.], [0.; 4]).to_radians();
+    let roll = curve([0., 0., -6., -22.], [0., 0., -9., 0.]).to_radians();
+    let forward = local
+        * DVec3::new(
+            bearing.sin() * pitch.cos(),
+            pitch.sin(),
+            -bearing.cos() * pitch.cos(),
+        )
+        .as_vec3();
+    let mut camera = Transform::IDENTITY.looking_to(forward, up.as_vec3());
+    camera.rotate_local_z(roll as f32);
+
+    orbit.orientation = Some(Quat::from_mat3(&frame.as_mat3()) * camera.rotation);
+    orbit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascent_uses_globe_poses() {
+        for (i, h) in [8., 2000., 40000., 400000.].into_iter().enumerate() {
+            let pose = ascent(i as f64 * 6.);
+            // 10 nm covers the f64 spherical conversion at Earth's radius.
+            assert!((pose.eye_m().length() - RADIUS_M - h).abs() < 1e-8);
+            assert!(pose.orientation.unwrap().is_normalized());
+        }
+        for i in 1..=180 {
+            let t = i as f64 / 10.;
+            assert!(ascent(t).altitude_m > ascent(t - 0.1).altitude_m);
+        }
     }
 }

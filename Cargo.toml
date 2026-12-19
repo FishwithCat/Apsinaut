@@ -24,3 +24,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Keep interactive terrain selection optimized without rebuilding Bevy.
 [profile.dev.package.apsinaut]
 opt-level = 2
+
+# Interleaving terrain vertices is on the interactive upload path.
+[profile.dev.package.bevy_mesh]
+opt-level = 3

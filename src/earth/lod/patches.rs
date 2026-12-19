@@ -1,0 +1,261 @@
+//! Each partition has stable face ownership. A face keeps its patch as its corners
+//! collapse, so the same source face is never drawn by two patches.
+use super::{Collapse, Face, Planet, RADIUS_M, Site, Stream, detail, relief_weight};
+use crate::earth::dem::{MAX_ZOOM_M, OVERVIEW_M};
+use bevy::{math::DVec3, prelude::*};
+use std::collections::BTreeMap;
+
+pub(super) struct Patch {
+    faces: Vec<usize>,
+    center: DVec3,
+    radius: f64,
+}
+
+pub(super) fn partition(
+    sites: &[Site],
+    faces: &[Face],
+    ops: &[Collapse],
+    width_m: f64,
+) -> Vec<Patch> {
+    let mut target: Vec<_> = (0..sites.len()).collect();
+    for op in ops {
+        target[op.source] = op.target;
+    }
+    // Cartesian bins have no special longitude seam or polar cells.
+    let mut bins = BTreeMap::<[i32; 3], Vec<usize>>::new();
+    for (id, face) in faces.iter().enumerate() {
+        let center = face
+            .corners
+            .map(|i| sites[i].point)
+            .into_iter()
+            .sum::<DVec3>()
+            / 3.;
+        bins.entry((center / width_m).floor().as_ivec3().to_array())
+            .or_default()
+            .push(id);
+    }
+    bins.into_values()
+        .map(|ids| {
+            let center = ids
+                .iter()
+                .flat_map(|&id| faces[id].corners)
+                .map(|i| sites[i].point)
+                .sum::<DVec3>()
+                / (3 * ids.len()) as f64;
+            // Include every possible survivor, even on the far side of a bin
+            // boundary. Interpolated edges remain in the same bounding sphere.
+            let mut radius2 = 0_f64;
+            for &id in &ids {
+                for mut i in faces[id].corners {
+                    loop {
+                        radius2 = radius2.max(center.distance_squared(sites[i].point));
+                        if target[i] == i {
+                            break;
+                        }
+                        i = target[i];
+                    }
+                }
+            }
+            Patch {
+                faces: ids,
+                center,
+                radius: radius2.sqrt() + 20_000.,
+            }
+        })
+        .collect()
+}
+
+/// SI meters in Earth-fixed axes. The subpoint is at sea level. The cone
+/// encloses the entire perspective frustum including its corners.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct View {
+    pub center: DVec3,
+    pub zoom: f64,
+    pub focal_px: f64,
+    pub forward: DVec3,
+    pub half_angle: f64,
+}
+
+impl View {
+    fn visible(self, patch: &Patch) -> bool {
+        let up = self.center / RADIUS_M;
+        let delta = patch.center - self.center;
+        // Always retain the terrain under the observer for ground contact.
+        if delta.length_squared() <= patch.radius.powi(2) {
+            return true;
+        }
+        // Tangents from the eye and from a mountain peak to an inner
+        // sphere. Allow for depressed land, mesh chords and lifted summits.
+        let inner = RADIUS_M - 15_000.;
+        let tangent = |r: f64| (r * r - inner * inner).sqrt();
+        let reach = tangent(RADIUS_M + self.zoom + 10_000.) + tangent(RADIUS_M + 15_000.);
+        let v = delta - up * self.zoom;
+        let radius = patch.radius + 10_000.;
+        if v.length_squared() > (reach + radius).powi(2) {
+            return false;
+        }
+        let depth = v.dot(self.forward);
+        let (sin, cos) = self.half_angle.sin_cos();
+        depth >= -radius && v.cross(self.forward).length() * cos - depth * sin <= radius
+    }
+}
+
+// Compare the actual retained geometry, including morph and relief. A
+// change in a different patch never invalidates this mesh.
+#[derive(Default, PartialEq)]
+struct Input {
+    sites: Vec<Site>,
+    triangles: Vec<detail::Triangle>,
+    detail: Option<(DVec3, f64, u64)>,
+}
+
+struct Resident {
+    input: Input,
+    ground: Option<f64>,
+    sampled_at: DVec3,
+}
+
+#[derive(Default)]
+pub(crate) struct PatchCache {
+    resident: Vec<Option<Resident>>,
+    pub origin: DVec3,
+    remap: Vec<usize>,
+    scratch: Input,
+}
+
+pub(crate) struct Frame {
+    pub eye: DVec3,
+    pub changes: Vec<(usize, Option<Mesh>)>,
+}
+
+impl PatchCache {
+    /// Mesh positions use one shared origin. A zoom changes the eye offset
+    /// uniform without changing any cached vertex. Rebase all resident
+    /// patches together to keep shared edges bit-identical.
+    pub fn update(&mut self, planet: &Planet, view: View, field: &Stream) -> Frame {
+        // Coalesce distant draws. The partition only changes ownership,
+        // never selection, geometry or the shared vertex origin.
+        let patches = if view.zoom < MAX_ZOOM_M {
+            &planet.patches
+        } else {
+            &planet.batches
+        };
+        let mut changes = Vec::new();
+        for id in patches.len()..self.resident.len() {
+            if self.resident[id].is_some() {
+                changes.push((id, None));
+            }
+        }
+        self.resident.resize_with(patches.len(), || None);
+        self.remap.resize(planet.sites.len(), usize::MAX);
+        let rebase = self.origin.distance(view.center) > (view.zoom * 0.1).max(128.);
+        if rebase {
+            self.origin = view.center;
+        }
+        let up = view.center / RADIUS_M;
+        let nominal = view.center + up * view.zoom;
+        let (selection, sites) = planet.surface(nominal, view.focal_px, view.zoom);
+        let mut ground = None;
+        let mut touched = Vec::new();
+        for (id, patch) in patches.iter().enumerate() {
+            let slot = &mut self.resident[id];
+            if !view.visible(patch) {
+                if slot.take().is_some() {
+                    changes.push((id, None));
+                }
+                continue;
+            }
+            let input = &mut self.scratch;
+            input.triangles.clear();
+            input.sites.clear();
+            for &index in &patch.faces {
+                let Some(ids) = selection.face(&planet.faces[index]) else {
+                    continue;
+                };
+                let local = ids.map(|i| {
+                    if self.remap[i] == usize::MAX {
+                        self.remap[i] = input.sites.len();
+                        input.sites.push(sites[i]);
+                        touched.push(i);
+                    }
+                    self.remap[i]
+                });
+                input.triangles.push((index, local));
+            }
+            for i in touched.drain(..) {
+                self.remap[i] = usize::MAX;
+            }
+            if input.triangles.is_empty() {
+                if slot.take().is_some() {
+                    changes.push((id, None));
+                }
+                continue;
+            }
+            let near = patch.center.distance(view.center) <= patch.radius + OVERVIEW_M;
+            input.detail = (near && field.enabled() && view.zoom < MAX_ZOOM_M).then(|| {
+                (
+                    view.center,
+                    view.zoom.max(detail::MIN_ZOOM_M),
+                    field.revision,
+                )
+            });
+            if let Some(resident) = slot
+                && !rebase
+                && resident.input == *input
+            {
+                // With streaming disabled a small lateral move can retain
+                // every vertex while crossing a slope or a patch boundary.
+                if resident.sampled_at != view.center {
+                    resident.ground = if near {
+                        detail::contact(&input.sites, &input.triangles, up)
+                    } else {
+                        None
+                    };
+                    resident.sampled_at = view.center;
+                }
+                ground = ground.or(resident.ground);
+                continue;
+            }
+            let build = |vertices: &[Site],
+                         triangles: &[detail::Triangle],
+                         influence: &[detail::Influence]| {
+                let contact = if near {
+                    detail::contact(vertices, triangles, up)
+                } else {
+                    None
+                };
+                (
+                    planet.emit(self.origin, vertices, triangles, influence),
+                    contact,
+                )
+            };
+            let (mesh, contact) = if let Some((center, zoom, _)) = input.detail {
+                let mut vertices = input.sites.clone();
+                let (triangles, influence) = detail::Detail {
+                    field,
+                    center,
+                    zoom,
+                }
+                .refine(&mut vertices, &input.triangles);
+                build(&vertices, &triangles, &influence)
+            } else {
+                build(&input.sites, &input.triangles, &[])
+            };
+            ground = ground.or(contact);
+            changes.push((id, (mesh.count_vertices() > 0).then_some(mesh)));
+            let next = Resident {
+                input: std::mem::take(input),
+                ground: contact,
+                sampled_at: view.center,
+            };
+            if let Some(old) = slot.replace(next) {
+                *input = old.input;
+            }
+        }
+        let correction = ground.unwrap_or_default() * (1. - relief_weight(view.zoom));
+        Frame {
+            eye: nominal + up * correction,
+            changes,
+        }
+    }
+}

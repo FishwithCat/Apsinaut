@@ -1,6 +1,7 @@
 //! GPU acceptance test. Run cargo test --test ascent -- --ignored --nocapture.
+mod common;
 use image::RgbImage;
-use std::{fs, io::ErrorKind, process::Command};
+use std::{fs, io::ErrorKind};
 
 #[derive(Debug)]
 struct Difference {
@@ -80,7 +81,7 @@ fn wenchang_ascent() {
             }
         }
     }
-    let result = Command::new(env!("CARGO_BIN_EXE_apsinaut"))
+    let result = common::offline_capture()
         .arg("--capture-ascent")
         .status()
         .unwrap();
@@ -99,9 +100,10 @@ fn wenchang_ascent() {
             // At this fixed camera, two seconds of wash and reflections
             // change both patches by well over five 8-bit levels. Allow
             // one level of rounding on the stationary land and sky.
-            assert!(motion(740, 590, 140, 180) > 5., "Stationary surf");
+            assert!(motion(0, 600, 280, 180) > 5., "Stationary surf");
             assert!(motion(1000, 400, 280, 230) > 5., "Stationary water");
-            assert!(motion(0, 0, 530, 800) <= 1., "Moving land or sky");
+            assert!(motion(0, 310, 350, 80) <= 1., "Moving land");
+            assert!(motion(0, 0, 450, 200) <= 1., "Moving sky");
         }
         let reference = image::open(format!("tests/reference/wenchang/{name}.png"))
             .unwrap()

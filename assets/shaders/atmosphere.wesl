@@ -7,24 +7,15 @@ const BETA_M = 3.996e-6;
 const MIE_EXTINCTION = 4.440e-6;
 const OZONE = vec3(0.650e-6, 1.881e-6, 0.085e-6);
 
-// Both vectors point toward the same Sun. W selects natural light (1)
-// or the original studio setup (0) for the reference captures.
-struct SolarLight {
-    earth: vec4<f32>,
-    launch: vec4<f32>,
-}
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> solar: SolarLight;
+// Earth-fixed unit direction, W selects natural lighting.
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> solar: vec4<f32>;
 
 fn natural() -> bool {
-    return solar.earth.w > 0.5;
-}
-
-fn launch_sun() -> vec3<f32> {
-    return select(normalize(vec3(0.67, 0.67, -0.33)), solar.launch.xyz, natural());
+    return solar.w > 0.5;
 }
 
 fn globe_sun(world_from_view: mat4x4<f32>) -> vec3<f32> {
-    if natural() { return solar.earth.xyz; }
+    if natural() { return solar.xyz; }
     return normalize((world_from_view * vec4(-0.78, 0.52, 1.0, 0.0)).xyz);
 }
 
@@ -37,7 +28,7 @@ fn skylight(elevation_sine: f32) -> vec3<f32> {
          + day * vec3(0.62,0.57,0.44);
 }
 
-// Shared natural exposure for the globe, launch frame and orbital palette.
+// Shared natural exposure for terrain and water.
 // Direct light already includes solar transmittance and planetary occlusion.
 fn surface_light(sky: vec3<f32>, direct: vec3<f32>, incidence: f32) -> vec3<f32> {
     return vec3(0.20,0.26,0.38)*sky + max(incidence,0.0)*direct*vec3(1.12,1.10,1.08);

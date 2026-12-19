@@ -1,5 +1,6 @@
 //! GPU acceptance test for the fixed-camera daylight sequence.
-use std::{fs, io::ErrorKind, process::Command};
+mod common;
+use std::{fs, io::ErrorKind};
 
 #[test]
 #[ignore = "requires a graphics adapter with Bevy render support"]
@@ -15,7 +16,7 @@ fn daylight_at_fixed_cameras() {
         }
     }
     assert!(
-        Command::new(env!("CARGO_BIN_EXE_apsinaut"))
+        common::offline_capture()
             .arg("--capture-daylight")
             .status()
             .unwrap()

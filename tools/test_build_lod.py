@@ -17,7 +17,7 @@ class GlobeTests(unittest.TestCase):
         faces[flipped] = faces[flipped, ::-1]
         land = points[faces, 1].mean(axis=1) > 0
         zeros = np.zeros(len(points))
-        moves = hierarchy(points, zeros, faces, land, zeros, stop_faces=100)
+        moves = hierarchy(points, zeros, faces, land, stop_faces=100)
         self.assertGreater(len(moves), 0)
         minimum = np.zeros(len(points))
         for source, target, scale in moves:
