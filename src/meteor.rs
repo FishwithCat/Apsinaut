@@ -32,8 +32,15 @@ pub enum Layer {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub enum Angle {
+    /// Offline comparison shot with extra headroom for the splash.
     #[default]
     Side,
+    /// Target-relative eye. Azimuth turns from south toward east.
+    Orbit {
+        range_m: f64,
+        azimuth_rad: f64,
+        elevation_rad: f64,
+    },
     Detail,
     Oblique,
     Axial,
@@ -42,6 +49,16 @@ pub enum Angle {
     Trail,
     /// North-up capture spanning 16 m vertically at sea level.
     Scale,
+}
+
+impl Angle {
+    fn tracking() -> Self {
+        Self::Orbit {
+            range_m: 14_f64.hypot(1.8),
+            azimuth_rad: 0.,
+            elevation_rad: 1.8_f64.atan2(14.),
+        }
+    }
 }
 
 #[derive(Resource, Clone, Copy)]
@@ -70,18 +87,13 @@ pub struct MeteorPlugin {
 impl Plugin for MeteorPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(MeteorView {
+            angle: Angle::tracking(),
             bloom: self.bloom,
             ..default()
         })
         .add_plugins(MaterialPlugin::<Meteor>::default())
         .add_systems(Startup, spawn)
-        .add_systems(
-            Update,
-            follow
-                .after(sample_sky)
-                .after(view::navigate)
-                .before(RenderSurface),
-        )
+        .add_systems(Update, follow.after(sample_sky).before(RenderSurface))
         .add_systems(Update, (draw, splash::draw).after(RenderSurface))
         .add_systems(Update, feed_effects.before(DrawAtmosphericEffects))
         .add_systems(Last, sea_time);
@@ -96,19 +108,91 @@ fn sea_time(clock: Res<SimulationClock>, fixed: Res<Time<Fixed>>, mut time: ResM
     time.advance_to(std::time::Duration::from_secs_f64(t));
 }
 
+// Allow a level eye even when zoomed in at contact. Only constrain views
+// from below that would put the near plane (5 cm) through the ocean.
+const SEA_CLEARANCE_M: f64 = 0.15;
+
+fn min_elevation(height_m: f64, range_m: f64) -> f64 {
+    ((SEA_CLEARANCE_M - height_m) / range_m)
+        .clamp(-1., 1.)
+        .asin()
+}
+
+fn steer(angle: Angle, input: &view::OrbitInput, height_m: f64) -> Option<Angle> {
+    if input
+        .keys
+        .any_just_pressed([KeyCode::KeyR, KeyCode::Escape])
+    {
+        return Some(Angle::tracking());
+    }
+    let drag = input.drag();
+    let zoom = input.zoom_factor();
+    if drag == Vec2::ZERO && zoom == 1. {
+        return None;
+    }
+    let Angle::Orbit {
+        range_m: range,
+        azimuth_rad: azimuth,
+        elevation_rad: elevation,
+    } = angle
+    else {
+        return None;
+    };
+    let range_m = (range * zoom).clamp(crate::landing::EYE_M, 40_000_000.);
+    // A horizontal drag of about one window width makes a full orbit.
+    const RAD_PER_PX: f64 = 0.005;
+    // A wheel-only round trip should restore the previous pitch, even
+    // when the sea temporarily limits how low the eye can go.
+    let elevation_rad = if drag.y == 0. {
+        elevation
+    } else {
+        let floor = min_elevation(height_m, range_m);
+        (elevation.max(floor) + f64::from(drag.y) * RAD_PER_PX)
+            .clamp(floor, std::f64::consts::FRAC_PI_2)
+    };
+    Some(Angle::Orbit {
+        range_m,
+        azimuth_rad: azimuth - f64::from(drag.x) * RAD_PER_PX,
+        elevation_rad,
+    })
+}
+
+fn approach_lift(height_m: f64, clearance_m: f64) -> f64 {
+    (1. - crate::terrain::smooth(6., 45., height_m)) * (height_m.hypot(clearance_m) - height_m)
+}
+
 fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
     let position_m = p.position_m;
     let up = position_m.normalize();
     let east = DVec3::Y.cross(up).normalize();
     let north = up.cross(east);
     let side = -14. * north + 1.8 * up;
-    // Level out over the last few meters, centering the contact point and
-    // leaving space for the rising water. Keep the high-altitude poses exact.
-    let approach = 1. - crate::terrain::smooth(6., 45., p.height_m);
-    let lift = |height: f64| approach * (p.height_m.hypot(height) - p.height_m);
     let eye = match angle {
-        // Preserve the original evaluation order for the comparison poses.
-        Angle::Side => position_m - 14. * north + (1.8 + lift(3.4)) * up,
+        Angle::Orbit {
+            range_m,
+            azimuth_rad,
+            elevation_rad,
+        } => {
+            // Keep the arm and framing in the local frame through contact.
+            // Rotate camera up with the eye so vertical views stay well defined.
+            let elevation = elevation_rad.max(min_elevation(p.height_m, range_m));
+            let rotation = DQuat::from_axis_angle(up, azimuth_rad)
+                * DQuat::from_axis_angle(east, 1.8_f64.atan2(14.) - elevation);
+            let zoom = range_m / side.length();
+            let offset = rotation * side * zoom;
+            // Fade the wake offset for close inspection and overhead views.
+            let bias = (1.
+                - crate::terrain::smooth(0.8, std::f64::consts::FRAC_PI_2, elevation.abs()))
+                * zoom.min(1.).powi(2);
+            let line = -offset + rotation * (-1.5 * east + up) * bias;
+            return pose(position_m + offset, line, rotation * up);
+        }
+
+        // Only the fixed side capture lifts and recenters for the splash.
+        Angle::Side => {
+            let height = 1.8 + approach_lift(p.height_m, 3.4);
+            position_m - 14. * north + height * up
+        }
         // Inspect the crest and the near flank at one fifth of the tracking range.
         Angle::Detail => position_m + DQuat::from_axis_angle(up, 25_f64.to_radians()) * side * 0.2,
         Angle::Wide => position_m + 10. * side,
@@ -123,16 +207,15 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
             position_m + side.length() * (cos * forward + sin * lateral)
         }
     };
-    let mut orbit = Orbit::from_degrees(
-        eye.x.atan2(eye.z).to_degrees(),
-        eye.y.atan2(eye.x.hypot(eye.z)).to_degrees(),
-        eye.length() - RADIUS_M,
-    );
     // Leave room above and west of the body for the wake.
     let line = match angle {
         Angle::Scale => -up,
         Angle::Detail | Angle::Axial | Angle::Downstream => position_m - eye,
-        Angle::Side => position_m - eye - 1.5 * (1. - approach) * east + (1. + lift(1.1)) * up,
+        Angle::Side => {
+            let approach = 1. - crate::terrain::smooth(6., 45., p.height_m);
+            position_m - eye - 1.5 * (1. - approach) * east
+                + (1. + approach_lift(p.height_m, 1.1)) * up
+        }
         _ => position_m - eye - 1.5 * east + up,
     };
     let camera_up = if matches!(angle, Angle::Scale) {
@@ -140,6 +223,15 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
     } else {
         up
     };
+    pose(eye, line, camera_up)
+}
+
+fn pose(eye: DVec3, line: DVec3, camera_up: DVec3) -> Orbit {
+    let mut orbit = Orbit::from_degrees(
+        eye.x.atan2(eye.z).to_degrees(),
+        eye.y.atan2(eye.x.hypot(eye.z)).to_degrees(),
+        eye.length() - RADIUS_M,
+    );
     orbit.orientation = Some(
         Transform::IDENTITY
             .looking_to(line.as_vec3(), camera_up.as_vec3())
@@ -149,7 +241,8 @@ fn camera_pose(p: DisplayPoint, angle: Angle) -> Orbit {
 }
 
 fn follow(
-    view: Res<MeteorView>,
+    mut view: ResMut<MeteorView>,
+    input: view::OrbitInput,
     clock: Res<SimulationClock>,
     time: Res<Time<Fixed>>,
     mut orbit: ResMut<Orbit>,
@@ -160,6 +253,12 @@ fn follow(
     let t = entry.time(time.overstep_fraction_f64());
     let impact = entry.impact().filter(|p| t >= p.elapsed_s);
     let p = impact.unwrap_or_else(|| entry.point(t));
+    // Headless captures always use the explicitly requested pose.
+    if !windows.is_empty()
+        && let Some(angle) = steer(view.angle, &input, p.height_m)
+    {
+        view.angle = angle;
+    }
     *orbit = camera_pose(p, view.angle);
     camera.rotation = orbit.orientation.unwrap();
     if let Ok(mut window) = windows.single_mut() {
@@ -167,7 +266,7 @@ fn follow(
         if impact.is_some() {
             let energy_j = 0.5 * p.mass_kg * p.air_relative_velocity_m_s.length_squared();
             window.title = format!(
-                "Apsinaut · {mode} {}× · Splashdown +{:.3} s · Impact {:.1} m/s · {:.2} MJ · I replay impact · R reset · P pause",
+                "Apsinaut · {mode} {}× · Splashdown +{:.3} s · Impact {:.1} m/s · {:.2} MJ · Scroll zoom · Drag orbit · Esc view · I replay impact · R reset · P pause",
                 clock.rate(),
                 t - p.elapsed_s,
                 p.air_relative_velocity_m_s.length(),
@@ -177,7 +276,7 @@ fn follow(
         }
         let status = if p.event.is_some() { "End" } else { "Entry" };
         window.title = format!(
-            "Apsinaut · {mode} {}× · {status} +{:.3} s · {:.1} m · q {:.3} MPa · surface {:.0} K · core {:.0} K · {:.2} kg · [ / ] ±1 s · I impact · R reset · P pause",
+            "Apsinaut · {mode} {}× · {status} +{:.3} s · {:.1} m · q {:.3} MPa · surface {:.0} K · core {:.0} K · {:.2} kg · Scroll zoom · Drag orbit · Esc view · [ / ] ±1 s · I impact · R reset · P pause",
             clock.rate(),
             p.elapsed_s,
             p.height_m,
@@ -351,6 +450,124 @@ mod tests {
     use super::*;
     use crate::simulation::entry::Timeline;
     use apsinaut_physics::meteor_entry::ThermalModel;
+
+    #[test]
+    fn pointer_controls_follow_the_target_through_pause_seek_and_impact() {
+        use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+
+        let mut clock = SimulationClock::at(BODY.start_utc, true).unwrap();
+        clock.start_entry(false, ThermalModel::Ablation);
+        let entry = clock.entry().unwrap();
+        let start = entry.point(0.);
+        let hit = entry.impact().unwrap();
+        let mut app = App::new();
+        app.insert_resource(clock)
+            .insert_resource(Orbit::home(&BODY))
+            .init_resource::<Time<Fixed>>()
+            .insert_resource(MeteorView {
+                angle: Angle::tracking(),
+                ..default()
+            })
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .add_systems(Update, follow);
+        app.world_mut().spawn(Camera3d::default());
+        app.world_mut().spawn(Window::default());
+        let eye = |app: &App| app.world().resource::<Orbit>().eye_m(&BODY);
+        let scroll = |app: &mut App, unit, amount| {
+            let mut wheel = app.world_mut().resource_mut::<AccumulatedMouseScroll>();
+            wheel.unit = unit;
+            wheel.delta.y = amount;
+        };
+        app.update();
+        let side = eye(&app);
+        scroll(&mut app, MouseScrollUnit::Line, 1.);
+        app.update();
+        let range = side.distance(start.position_m);
+        // 10 nm covers the geographic round trip at Earth radius in f64.
+        assert!((eye(&app).distance(start.position_m) - range * (-0.14_f64).exp()).abs() < 1e-8);
+        // A 70 px reverse scroll cancels one wheel notch.
+        scroll(&mut app, MouseScrollUnit::Pixel, -70.);
+        app.update();
+        assert!(eye(&app).distance(side) < 1e-8);
+        scroll(&mut app, MouseScrollUnit::Pixel, 0.);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::new(120., -200.);
+        app.update();
+        let dragged = eye(&app);
+        assert!(dragged.x < side.x && dragged.z < side.z);
+        app.world_mut()
+            .resource_mut::<AccumulatedMouseMotion>()
+            .delta = Vec2::ZERO;
+        app.update();
+        assert_eq!(eye(&app), dragged);
+
+        let elapsed = hit.elapsed_s + 0.75;
+        app.world_mut()
+            .resource_mut::<SimulationClock>()
+            .retime(1., elapsed, false);
+        app.update();
+        assert!((eye(&app).distance(hit.position_m) - range).abs() < 1e-8);
+        assert!(app.world().resource::<Orbit>().altitude_m >= SEA_CLEARANCE_M);
+        scroll(&mut app, MouseScrollUnit::Line, 200.);
+        app.update();
+        assert!((eye(&app).distance(hit.position_m) - crate::landing::EYE_M).abs() < 1e-8);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert_eq!(eye(&app), camera_pose(hit, Angle::tracking()).eye_m(&BODY));
+        let clock = app.world().resource::<SimulationClock>();
+        assert_eq!(clock.entry().unwrap().time(1.), elapsed);
+        assert_eq!(clock.rate(), 0);
+    }
+
+    #[test]
+    fn tracking_keeps_the_same_local_pose_through_contact() {
+        let replay = Timeline::new(false, ThermalModel::Ablation);
+        let hit = replay.impact().unwrap();
+        for angle in [
+            Angle::tracking(),
+            Angle::Orbit {
+                range_m: 5.,
+                azimuth_rad: 0.6,
+                elevation_rad: 0.,
+            },
+            Angle::Orbit {
+                range_m: 32.,
+                azimuth_rad: -1.,
+                elevation_rad: 0.5,
+            },
+        ] {
+            let local_pose = |p: DisplayPoint| {
+                let orbit = camera_pose(p, angle);
+                let up = p.position_m.normalize();
+                let east = DVec3::Y.cross(up).normalize();
+                let basis = bevy::math::DMat3::from_cols(east, up.cross(east), up).transpose();
+                let rotation = orbit.orientation.unwrap();
+                (
+                    basis * (orbit.eye_m(&BODY) - p.position_m),
+                    basis * (rotation * Vec3::NEG_Z).as_dvec3(),
+                    basis * (rotation * Vec3::Y).as_dvec3(),
+                )
+            };
+            let (eye, forward, up) = local_pose(hit);
+            for dt in [0.5, 0.15, 0.02, 0.001] {
+                let (before, direction, vertical) = local_pose(replay.point(hit.elapsed_s - dt));
+                // 10 nm covers f64 subtraction at Earth radius. The direction
+                // vectors allow several f32 rounding steps in Bevy's rotation.
+                assert!(before.distance(eye) < 1e-8);
+                assert!(direction.distance(forward) < 1e-6);
+                assert!(vertical.distance(up) < 1e-6);
+            }
+        }
+    }
 
     #[test]
     fn axial_cameras_use_the_instantaneous_air_velocity() {

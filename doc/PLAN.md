@@ -304,6 +304,21 @@ proxy and a separate graybody surface. [Phase 7](METEOR_REALISM_PLAN.md#phase-7-
 reconstructs a 16 ms window of expanding gas and cooling grains in
 Earth-fixed meters. Brightness and width are illustrative. These effects never enter the forces or energy balance.
 
+### Interactive tracking
+
+Scroll to change the distance and drag with the left button to orbit.
+**Esc** restores the initial view without changing time. The eye and
+view direction stay fixed relative to the local east, north and up axes
+as the target descends and stops at first contact. For views from below,
+the pitch is limited to keep the eye at least 0.15 m above the water.
+Only the offline side shot below raises the eye to frame the splash.
+
+Checked the two-temperature entry at 1280 × 800 using the initial
+tracking view and a 25 m orbit at azimuth 0.75 rad east of south and
+elevation 0.58 rad. In both views the rock stayed at the same screen
+position from 25 ms before contact through impact. The jet at +0.74 s
+and crests at +2.5 s stayed in view without a camera reset.
+
 ### Fixed camera observations
 
 The offline capture saves `entry`, `peak` and `last` as PNG and CSV pairs

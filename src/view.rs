@@ -34,7 +34,10 @@ impl Plugin for ViewPlugin {
         app.add_plugins(MaterialPlugin::<Space>::default())
             .insert_resource(home)
             .add_systems(Startup, (spawn_camera, spawn_space))
-            .add_systems(Update, navigate);
+            .add_systems(
+                Update,
+                navigate.run_if(not(resource_exists::<crate::meteor::MeteorView>)),
+            );
     }
 }
 
@@ -245,28 +248,49 @@ pub fn select_body(
     }
 }
 
+/// Shared pointer gestures. Wheel notches and trackpad pixels have
+/// different sensitivities, independent of the camera's target.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct OrbitInput<'w> {
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    motion: Res<'w, AccumulatedMouseMotion>,
+    scroll: Res<'w, AccumulatedMouseScroll>,
+    pub keys: Res<'w, ButtonInput<KeyCode>>,
+}
+
+impl OrbitInput<'_> {
+    pub fn drag(&self) -> Vec2 {
+        if self.mouse.pressed(MouseButton::Left) {
+            self.motion.delta
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    pub fn zoom_factor(&self) -> f64 {
+        let rate = match self.scroll.unit {
+            MouseScrollUnit::Line => 0.14,
+            MouseScrollUnit::Pixel => 0.002,
+        };
+        (-rate * f64::from(self.scroll.delta.y)).exp()
+    }
+}
+
 pub fn navigate(
     body: Res<Body>,
     mut orbit: ResMut<Orbit>,
     mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    keys: Res<ButtonInput<KeyCode>>,
+    input: OrbitInput,
 ) {
-    let drag = mouse.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO;
-    if drag {
+    let drag = input.drag();
+    if drag != Vec2::ZERO {
         let speed = 0.001 * orbit.altitude_m / body.radius_m;
-        orbit.lon -= motion.delta.x as f64 * speed;
-        orbit.lat = (orbit.lat + motion.delta.y as f64 * speed)
+        orbit.lon -= f64::from(drag.x) * speed;
+        orbit.lat = (orbit.lat + f64::from(drag.y) * speed)
             .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
     }
-    if scroll.delta.y != 0.0 {
-        let rate = match scroll.unit {
-            MouseScrollUnit::Line => 0.14,
-            MouseScrollUnit::Pixel => 0.002,
-        };
-        let zoom = (-rate * scroll.delta.y as f64).exp();
+    let zoom = input.zoom_factor();
+    if zoom != 1. {
         let (minimum, limit) = if body.is_star() {
             (0.5 * body.radius_m, 12. * body.radius_m)
         } else {
@@ -274,7 +298,7 @@ pub fn navigate(
         };
         orbit.altitude_m = (orbit.altitude_m * zoom).clamp(minimum, limit);
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if input.keys.just_pressed(KeyCode::KeyR) {
         *orbit = Orbit::home(&body);
     }
     if body.is_changed()

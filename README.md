@@ -247,11 +247,18 @@ cargo run -- --offline --meteor-live
 cargo run -- --offline --capture-meteor
 ```
 
+In both meteor modes, scroll to zoom and drag with the left mouse button
+to orbit the rock. The camera follows the rock until contact, then orbits
+the splash site. The controls also work while paused. **Esc** restores
+the tracking view at the current time. **R** resets the view and rewinds
+to entry.
+
 Press **I** in either interactive mode to play the last half second of
 approach and the five-second splashdown at 1×, even from pause. The camera
-levels out above the sea and holds on the impact. The title reports speed
-and kinetic energy relative to the rotating ocean. Pause with **P** and
-use **[** or **]** to revisit the splash.
+keeps your viewing angle and distance through contact, subject to a
+minimum clearance of 0.15 m above the sea. The title reports speed and
+kinetic energy relative to the rotating ocean. Pause with **P** and use
+**[** or **]** to revisit the splash.
 
 Both playback modes use the [faceted amber effect](doc/METEOR_REALISM_PLAN.md#amber-rendering).
 For a bright crest, a three-layer wake and a remnant that cools to darkness,
